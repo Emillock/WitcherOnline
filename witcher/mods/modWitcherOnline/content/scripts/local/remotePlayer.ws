@@ -90,6 +90,8 @@ statemachine class r_RemotePlayer
     private var carryTold : Vector;    // ...and where its game said it stood, to tell a catch-up from a jump
     private var toldJumpFar : float;   // the last such jump its own game made, and when it was heard of
     private var toldJumpAt : float;
+    private var toldGapAt : float;     // ...and when one was only the travel a silence hid (toldGapRide)
+    public var gapsRidden : int;       // times such a one was ridden out rather than answered with a teleport
     private var carryAt : float;
     private var carryDt : float;       // how long the last frame was, for how far it may be carried in the next
     default carryDt = 0.033;
@@ -102,6 +104,27 @@ statemachine class r_RemotePlayer
     public var posPeriod : float;      // smoothed gap between the positions its game sends, s
     private var posSeen : Vector;
     private var posSeenAt : float;
+    public var toldVel : Vector;       // how fast and which way its game said it was going, m/s (flat, smoothed)
+    public var velAgree : float;       // how steadily it holds that direction (1 straight on, 0 turning)
+    public var leadEnabled : bool;     // off: the copy chases the position it was told, with no lead (tests)
+    default leadEnabled = true;
+    public var leadSeconds : float;    // at most this much of the measured trip is led by
+    default leadSeconds = 0.15;
+    public var leadStall : float;      // ...and a quiet game's travel is carried on for this long
+    default leadStall = 0.3;
+    public var leadMetres : float;     // never further ahead of the last word than this, whatever the speed
+    default leadMetres = 6.0;
+    private var leadHeld : float;      // how far ahead of it the copy is aimed now, m
+    private var leadAt : float;        // when that was worked out, and what came of it
+    private var leadAim : Vector;
+    public var glideRun : float;       // how much of its reported speed the copy still makes (1 all, 0 standing)
+    default glideRun = 1.0;
+    public var glideFar : float;       // the furthest ahead of the last word the copy was aimed, m
+    public var stalls : int;           // times its game went quiet long enough to pull the copy up
+    public var stallLed : float;       // the ground the copy covered while nothing was being heard, m
+    public var stallGait : float;      // ...and the hardest its horse ran on the spot there (0 none, 4 a gallop)
+    public var gaitAsked : float;      // the gait its horse was last set to here
+    private var stallSince : float;
     public var sceneAt : float;        // when that last changed
     public var dismountedAt : float;
     public var shownEffects : array<int>;  // this player's effects that show, put on their character here (coopEnemies)
@@ -6354,8 +6377,8 @@ statemachine class r_RemotePlayer
 
     private function moveEntity(entity:CActor , targpos:Vector)
     {
-        var dist, verticalDist, waterLevel, told, toldVertical : float;
-        var entpos : Vector;
+        var dist, verticalDist, waterLevel, told, toldVertical, offBy : float;
+        var entpos, aim : Vector;
         var adjustor : CMovementAdjustor; 
         var ticket : SMovementAdjustmentRequestTicket; 
         var entityPAC : CMovingPhysicalAgentComponent;
@@ -6368,6 +6391,10 @@ statemachine class r_RemotePlayer
         {
             return;
         }
+
+        // where it is by now rather than where it was last heard of, and how far from there the copy stands
+        aim = aimAhead();
+        offBy = VecDistance(entpos, aim);
 
         // Where we are told this player stands has not changed for a moment: its game is paused on a menu or the
         // map, or its messages have stopped. The ghost is usually a centimetre or two short of the last position
@@ -6458,7 +6485,7 @@ statemachine class r_RemotePlayer
         // Its own game put it somewhere else - fast travel, a quest - and its character belongs there now.
         // Waiting out the off-place second below first means a friend watches it stand still and then snap: a
         // second was measured, every time, over a whole suite run.
-        if(dist > 3.0 && toldJumped(4.5, 0.4))
+        if(dist > 3.0 && toldJumped(4.5, 0.4) && !toldGapRide())
         {
             offPlaceSince = 0;
             toldFollows += 1;
@@ -6469,7 +6496,7 @@ statemachine class r_RemotePlayer
 
         // Off its place and staying there: a slide cannot climb back out of the water under a pier, so after a
         // second it is simply put where its player stands.
-        if(!lastDiving && (dist > 3.0 || verticalDist > 1.5))
+        if(!lastDiving && (offBy > 3.0 || verticalDist > 1.5))
         {
             if(offPlaceSince == 0)
             {
@@ -6495,9 +6522,9 @@ statemachine class r_RemotePlayer
         adjustor.AdjustLocationVertically(ticket, true);
         adjustor.ScaleAnimationLocationVertically(ticket, true);
         adjustor.RotateTo(ticket, heading); 
-        adjustor.SlideTo(ticket, withinReach(entpos, targpos));
+        adjustor.SlideTo(ticket, withinReach(entpos, aim));
         
-        if(!lastDiving && dist > 200) 
+        if(!lastDiving && offBy > 200) 
             teleport(entity, targpos);
     }
 
@@ -6509,9 +6536,9 @@ statemachine class r_RemotePlayer
     public function measureCarry()
     {
         var body : CEntity;
-        var here : Vector;
+        var here, fresh : Vector;
         var now, dt, step, rate, gap : float;
-        var jumped : bool;
+        var jumped, gapRide : bool;
 
         now = theGame.GetEngineTimeAsSeconds();
         // Whichever body stands for this player here, since each of them is slid towards the position its game
@@ -6544,6 +6571,10 @@ statemachine class r_RemotePlayer
             carryBody = body;
             carryAt = 0;
         }
+        if(body != horse)
+        {
+            gaitAsked = 0;   // a gait belongs to a horse; a boat or a polymorph is not set one
+        }
 
         // how often this player's game is heard from at all, which is what a lag is read against
         if(VecDistance(pos, posSeen) > 0.001)
@@ -6552,6 +6583,59 @@ statemachine class r_RemotePlayer
             if(posSeenAt > 0 && gap > 0.001 && gap < 1.0)
             {
                 posPeriod = posPeriod <= 0 ? gap : posPeriod * 0.8 + gap * 0.2;
+            }
+            // A longer gap than that says nothing about how often this game speaks, but it is exactly where
+            // the travel below has to be read: a word that comes after a second of silence is the one that
+            // used to be taken for a fast travel.
+            if(posSeenAt > 0 && gap > 0.001 && gap < 2.0)
+            {
+                // which way that word has it going, to carry the copy on while none comes (aimAhead).
+                // Flat: a fall or a ladder is travel straight down, and a lead down one leads through the ground.
+                fresh = (pos - posSeen) * (1.0 / gap);
+                fresh.Z = 0;
+                fresh.W = 0;
+                // A long step is usually its game putting its player somewhere else - fast travel, a quest -
+                // and the copy is put there too. But a game that hitched rather than loaded kept moving while
+                // it was quiet, and the first word afterwards is a step of everything it covered in there. On
+                // a galloping horse half a second of that is already past the teleport's threshold, so a
+                // friend saw the copy appear further along for what was only a gap in the talking. Such a step
+                // is this player's own travel: it goes the way it was already going, no faster than it was
+                // going, and no further than a second of it. That one is ridden out, not teleported.
+                gapRide = leadEnabled
+                    && VecDistance(pos, posSeen) > 3.0
+                    && VecDistance(pos, posSeen) < 8.0
+                    && VecLength(toldVel) > 0.5 && VecLength(fresh) > 0.5
+                    && VecDot(VecNormalize(fresh), VecNormalize(toldVel)) > 0.8
+                    && VecLength(fresh) < VecLength(toldVel) * 1.6 + 1.0;
+
+                if(VecDistance(pos, posSeen) > 3.0 && !gapRide)
+                {
+                    // no travel of a player's own, so taken for a speed it would have the copy cross the
+                    // ground as fast as the fast travel did
+                    toldVel = Vector(0, 0, 0);
+                    velAgree = 0;
+                }
+                else
+                {
+                    if(VecLength(fresh) > 0.5 && VecLength(toldVel) > 0.5)
+                    {
+                        velAgree = velAgree * 0.7
+                            + ClampF(VecDot(VecNormalize(fresh), VecNormalize(toldVel)), 0, 1) * 0.3;
+                    }
+                    toldVel = toldVel * 0.8 + fresh * 0.2;
+                }
+                if(gapRide)
+                {
+                    toldGapAt = now;
+                    gapsRidden += 1;
+                }
+            }
+            else if(posSeenAt > 0 && VecDistance(pos, posSeen) > 3.0)
+            {
+                // further off than that after two whole seconds of silence: too long to call it travel, and
+                // a lead in a direction that stale points the copy wherever its player was last going
+                toldVel = Vector(0, 0, 0);
+                velAgree = 0;
             }
             posSeen = pos;
             posSeenAt = now;
@@ -6636,6 +6720,19 @@ statemachine class r_RemotePlayer
                     + "/" + FloatToStringPrec(toldJumpFar, 1) + " " + FloatToStringPrec(now - toldJumpAt, 2) + "s ago"
                     + " heard=" + FloatToStringPrec(posPeriod, 3));
             }
+            // Quiet: nothing has been heard of this player for three of its words, which is a game loading or
+            // hitching rather than a packet lost. What the copy covers in there is the lead being spent
+            // (aimAhead) and nothing else. A copy that covers nothing at all is the freeze a friend reported,
+            // and a horse set to a gallop while it covers nothing is that freeze with its legs still going;
+            // both are read off here whether the lead is switched on or not.
+            if(now - posSeenAt > MaxF(posPeriod * 3.0, 0.12))
+            {
+                stallLed += step;
+                if(step / dt < 0.3)
+                {
+                    stallGait = MaxF(stallGait, gaitAsked);
+                }
+            }
             carryDt = dt;
         }
         carryFrom = here;
@@ -6647,6 +6744,13 @@ statemachine class r_RemotePlayer
     public function toldJumped(metres : float, within : float) : bool
     {
         return toldJumpFar >= metres && theGame.GetEngineTimeAsSeconds() - toldJumpAt <= within;
+    }
+
+    // ...and whether the last of those was only the travel a silence hid, which is ridden out rather than
+    // appeared at. Both are stamped in the same frame, so the later stamp says which kind it was.
+    public function toldGapRide() : bool
+    {
+        return toldGapAt > 0 && toldGapAt >= toldJumpAt;
     }
 
     // The fastest a copy may be carried: twice what its player has lately been doing, and never less than a
@@ -6667,6 +6771,86 @@ statemachine class r_RemotePlayer
     public function carryDuration() : float
     {
         return ClampF(carryDt * carrySlide, 0.016, 0.4);
+    }
+
+    // Where this player is by now, rather than where its game last said it was. Two things put a copy behind:
+    // the word takes a trip to get here, and while that game is loading - or hitching, which a gallop across
+    // Velen does often - no word comes at all. A horse that stops dead mid-stride and then makes the ground up
+    // is what a friend watched and called a freeze, so the copy carries its player's own travel on instead: a
+    // steady lead against the trip, plus the seconds nobody has spoken for, eased to a stop.
+    public function aimAhead() : Vector
+    {
+        var own, steady, raw, u, ahead, trip, want, dt, pace : float;
+        var now : float;
+
+        now = theGame.GetEngineTimeAsSeconds();
+
+        if(leadAt == now)
+        {
+            return leadAim;   // one answer per frame: both loops ask, and the debt below is paid once
+        }
+
+        own = MaxF(speed, horseSpeed);
+        pace = VecLength(toldVel);
+        glideRun = 1.0;
+
+        if(leadEnabled && posSeenAt > 0 && !isRiding && !isFalling && !isLadder && !lastDiving
+            && own >= 0.5 && pace >= 0.5 && !toldJumped(1.0, 0.5))
+        {
+            trip = theGame.r_getMultiplayerClient().getCoopEnemies().RttMsTo(username) * 0.001;
+            // The steady part, as the shared monsters are led: half the smoothed gap between words is the
+            // average staleness of one, and half the round trip is the trip itself.
+            steady = ClampF(posPeriod * 0.5 + MinF(trip * 0.5, leadSeconds), 0, 0.4);
+            // ...and the part its game owes us, counted only beyond two words of silence. With ordinary jitter
+            // that is nothing, so a session in good health is led by the steady figure alone and the aim does
+            // not jitter along with the gaps. Eased: the lead grows at the player's own pace and slows to a
+            // halt as it spends its allowance, which reads as a horse pulling up rather than stopping dead.
+            raw = MaxF(now - posSeenAt - MaxF(posPeriod * 2.0, 0.05), 0);
+            u = ClampF(raw / (leadStall * 2.0), 0, 1);
+            ahead = steady + leadStall * 2.0 * (u - u * u * 0.5);
+            glideRun = 1.0 - u;
+            want = MinF(pace * ahead * velAgree, leadMetres);
+
+            if(u >= 1.0)
+            {
+                if(stallSince == 0)
+                {
+                    stallSince = now;
+                    stalls += 1;
+                }
+            }
+            else
+            {
+                stallSince = 0;
+            }
+        }
+
+        // Never pulled back over ground it was led across: the copy gives the lead up by travelling slower
+        // than its player until the last word has caught up with it, which is a horse easing off. Yanked
+        // back instead, it slides backwards through its own gallop - the very thing the lead is here to end.
+        dt = ClampF(now - leadAt, 0, 0.25);
+        if(want >= leadHeld)
+        {
+            leadHeld = want;
+        }
+        else
+        {
+            leadHeld = MaxF(want, leadHeld - dt * ClampF(own * 0.3, 1.5, 4.0));
+        }
+
+        glideFar = MaxF(glideFar, leadHeld);
+        leadAt = now;
+
+        if(leadHeld <= 0.01 || pace < 0.01)
+        {
+            leadAim = pos;
+        }
+        else
+        {
+            leadAim = pos + VecNormalize(toldVel) * leadHeld;
+        }
+
+        return leadAim;
     }
 
     // As far along the way to `aim` as this player's own riding would carry it before the next frame, and no
@@ -6695,6 +6879,11 @@ statemachine class r_RemotePlayer
         carryFar = 0;
         carryRun = 0;
         carryAnimStep = 0;
+        stalls = 0;
+        stallLed = 0;
+        stallGait = 0;
+        glideFar = 0;
+        gapsRidden = 0;
         runStep = 0;
         runDt = 0;
         runTold = 0;
@@ -7082,9 +7271,11 @@ state WO_UpdateCPC in r_RemotePlayer
     {
         var adjustor : CMovementAdjustor; 
         var ticket : SMovementAdjustmentRequestTicket; 
-        var targpos, entpos: Vector;
+        var targpos, entpos, aim : Vector;
         var rot : EulerAngles;
         var toRide : CActor;
+        var own : float;
+        var gait : int;
 
         if(!parent.horse || !parent.ghost)
         {
@@ -7105,13 +7296,20 @@ state WO_UpdateCPC in r_RemotePlayer
         // rider has travelled, and the horse is meant to appear where they now are rather than gallop the
         // length of Velen to catch up.
         if(VecDistance(entpos, targpos) > 30.0
-            || (VecDistance(entpos, targpos) > 3.0 && parent.toldJumped(4.5, 0.4)))
+            || (VecDistance(entpos, targpos) > 3.0 && parent.toldJumped(4.5, 0.4) && !parent.toldGapRide()))
         {
             rot = toRide.GetWorldRotation();
             rot.Yaw = parent.heading;
             toRide.TeleportWithRotation(targpos, rot);
+            parent.putBacks += 1;
+            if(parent.toldJumped(4.5, 0.4))
+            {
+                parent.toldFollows += 1;
+            }
             return;
         }
+
+        aim = parent.aimAhead();
 
         adjustor = parent.horse.GetMovingAgentComponent().GetMovementAdjustor();
         
@@ -7122,34 +7320,43 @@ state WO_UpdateCPC in r_RemotePlayer
         adjustor.AdjustLocationVertically(ticket, true);
         adjustor.ScaleAnimationLocationVertically(ticket, true);
         adjustor.RotateTo(ticket, parent.heading); 
-        adjustor.SlideTo(ticket, parent.withinReach(entpos, targpos));
+        adjustor.SlideTo(ticket, parent.withinReach(entpos, aim));
 
         if(!parent.horse.GetVisibility())
         {
+            parent.gaitAsked = 0;
             ((CActor)parent.horse).GetMovingAgentComponent().SetGameplayRelativeMoveSpeed(0);
             return;
         }
 
-        if(parent.horseSpeed == 0)
+        // The gait is what the copy is really covering, not the last gallop its game managed to report: a quiet
+        // game's horse has only the lead left to spend (glideRun), and running a full gallop on the spot for the
+        // length of a loading screen is the other half of what a friend saw.
+        own = parent.horseSpeed * parent.glideRun;
+
+        if(own == 0)
         {
-            ((CActor)parent.horse).GetMovingAgentComponent().SetGameplayRelativeMoveSpeed(0);
+            gait = 0;
         }
-        else if(parent.horseSpeed <= 2.5)
+        else if(own <= 2.5)
         {
-            ((CActor)parent.horse).GetMovingAgentComponent().SetGameplayRelativeMoveSpeed(1);
+            gait = 1;
         }
-        else if(parent.horseSpeed <= 4)
+        else if(own <= 4)
         {
-            ((CActor)parent.horse).GetMovingAgentComponent().SetGameplayRelativeMoveSpeed(2);
+            gait = 2;
         }
-        else if(parent.horseSpeed <= 9.5)
+        else if(own <= 9.5)
         {
-            ((CActor)parent.horse).GetMovingAgentComponent().SetGameplayRelativeMoveSpeed(3);
+            gait = 3;
         }
         else
         {
-            ((CActor)parent.horse).GetMovingAgentComponent().SetGameplayRelativeMoveSpeed(4);
+            gait = 4;
         }
+
+        parent.gaitAsked = gait;
+        ((CActor)parent.horse).GetMovingAgentComponent().SetGameplayRelativeMoveSpeed(gait);
     }
 
     function moveBoat()
