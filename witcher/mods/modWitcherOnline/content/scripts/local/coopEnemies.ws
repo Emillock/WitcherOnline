@@ -489,6 +489,7 @@ class r_CoopEnemies
     private var leaderGaveAt : array<float>;
     private var factShareIds : array<string>;  // how much of a fact's sum here came from the leader, not from
     private var factShareVals : array<int>;    // this game's own play: what to discount when the two overlap
+    private var factCorrectOff : bool;         // the tests' way to leave an overshot fact alone, to measure it
     private var leaderRewardSeen : int;        // the leader's highest reward counter dealt with here
     private var rewardBaseEpoch : int;         // the leader run those counters belong to
 
@@ -8634,6 +8635,11 @@ class r_CoopEnemies
         return i >= 0 && theGame.GetEngineTimeAsSeconds() - gotRewardAt[i] < SameStepWindow();
     }
 
+    public function SetFactCorrectForTest(on : bool)
+    {
+        factCorrectOff = !on;
+    }
+
     // the bots have no quest to finish: they name a reward
     public function GiveRewardForTest(rewardName : name)
     {
@@ -8766,10 +8772,13 @@ class r_CoopEnemies
                 // Both games did the same thing and the sum holds both: put it back to one game's worth.
                 // FactsSet is a remove and an add, so the fact's separate entries and their times go with it,
                 // which is why this is only reached when the sum is actually wrong.
-                FactsSet(id, want);
-                SetLeaderFactShare(id, want - mine);
-                factsCorrected += 1;
-                lastFactApplied = id;
+                if(!factCorrectOff)
+                {
+                    FactsSet(id, want);
+                    SetLeaderFactShare(id, want - mine);
+                    factsCorrected += 1;
+                    lastFactApplied = id;
+                }
             }
         }
     }
