@@ -14,7 +14,7 @@
 				<Entry varId="MPGhosts_AutoDeclineTrade" value="false"/>
 				<Entry varId="MPGhosts_AutoDeclineGwent" value="false"/>
 				<Entry varId="MPGhosts_LocalEnemiesOnly" value="false"/>
-				<Entry varId="MPGhosts_FollowCutscenes" value="false"/>
+				<Entry varId="MPGhosts_FollowCutscenes" value="true"/>
 			</Preset>
 		</PresetsArray>
 		<VisibleVars>

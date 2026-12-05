@@ -475,6 +475,23 @@ class r_CoopEnemies
     private var journalIndexEntries : array<CJournalBase>;
     private var journalIndexBuiltAt : float;
 
+    // quest rewards this game handed its own player, newest last, and the counter that names them; sent with
+    // the journal list, so a member earns what the leader's quests paid out
+    private var rewardNames : array<name>;
+    private var rewardSeqs : array<int>;
+    private var rewardMults : array<float>;     // what haggling in the dialogue made the reward worth
+    private var rewardItemMults : array<int>;   // 1: that multiplier is on the items, not the crowns
+    private var rewardSeq : int;
+    private var applyingReward : bool;
+    private var gotRewards : array<name>;      // rewards this game gave itself, and when: not given twice
+    private var gotRewardAt : array<float>;
+    private var leaderGave : array<name>;      // ...and the ones its leader's quests paid for it, likewise
+    private var leaderGaveAt : array<float>;
+    private var factShareIds : array<string>;  // how much of a fact's sum here came from the leader, not from
+    private var factShareVals : array<int>;    // this game's own play: what to discount when the two overlap
+    private var leaderRewardSeen : int;        // the leader's highest reward counter dealt with here
+    private var rewardBaseEpoch : int;         // the leader run those counters belong to
+
     // scenes and the leader's tracking (sent with the journal list)
     private var currentScene : string;
     private var sceneIsTest : bool;        // named by SetSceneForTest: the engine knows nothing of it
@@ -803,6 +820,13 @@ class r_CoopEnemies
     public var factsApplied : int;
     public var lastFactApplied : string;
     public var lastJournalAppliedStatus : int;
+    public var rewardsShared : int;     // leader: quest rewards put on the wire
+    public var rewardsApplied : int;    // member: ...given here as well
+    public var rewardsOwn : int;        // member: ...skipped, this game had just paid them itself
+    public var rewardsHaggled : int;    // member: ...paid at what the leader's dialogue haggled them to
+    public var rewardsRefused : int;    // member: this game's OWN copy of a reward its leader had just paid it
+    public var factsCorrected : int;    // member: facts both games raised, put back to one game's worth
+    public var lastRewardApplied : name;
 
     default puppetLocomotion = true;
     default puppetLead = true;
@@ -962,6 +986,9 @@ class r_CoopEnemies
                 leaderName = client.getJoinedParty();
                 leaderListsEffects = false;
                 leaderEpoch = 0;
+                rewardBaseEpoch = 0;   // a party left and rejoined: what it paid in between is not ours either
+                factShareIds.Clear();  // and what a past leader's facts put here now counts as this game's own
+                factShareVals.Clear();
                 lastSnapshotSeq = 0;
                 hurtAck = 0;
                 delayedHurts.Clear();
@@ -1651,6 +1678,23 @@ class r_CoopEnemies
         sceneTargetsTurned = 0;
         questsBehind = 0;
         lastQuestBehind = "";
+        rewardsShared = 0;
+        rewardsApplied = 0;
+        rewardsOwn = 0;
+        rewardsHaggled = 0;
+        rewardsRefused = 0;
+        factsCorrected = 0;
+        lastRewardApplied = '';
+        rewardNames.Clear();
+        rewardSeqs.Clear();
+        rewardMults.Clear();
+        rewardItemMults.Clear();
+        gotRewards.Clear();
+        gotRewardAt.Clear();
+        leaderGave.Clear();
+        leaderGaveAt.Clear();
+        factShareIds.Clear();
+        factShareVals.Clear();
         behindTold.Clear();
         drops.Clear();
         dropsHere.Clear();
@@ -5301,12 +5345,11 @@ class r_CoopEnemies
             lastSnapshotSeq = snapshotSeq;
         }
 
-        if(StringToInt(WO_Str(3), 0) != WO_CurrentAreaCode() || !LeaderNear())
-        {
-            ReleaseAll();
-            return;
-        }
-
+        // Which run of the leader's game is speaking, learned wherever this player happens to be standing. The
+        // journal, the facts and the quest rewards are all stamped with it and refuse anything that does not
+        // match, so taking it only within the monster-sharing range left a member that joined from another
+        // region - or whose leader reloaded while the two were apart - with no quest progress at all until
+        // they stood together again. Monsters are the part that needs them close, and that is the check below.
         if(snapshotEpoch != leaderEpoch)
         {
             // the leader restarted: its enemy ids and hit acknowledgements start over
@@ -5315,6 +5358,16 @@ class r_CoopEnemies
             hurtAck = 0;
             leaderEpoch = snapshotEpoch;
             lastSnapshotSeq = snapshotSeq;
+            // Its fact sums start over with it, so what the last run put here counts as this game's own from
+            // now on. Without this a leader that reloads an earlier save would pull a member back to it.
+            factShareIds.Clear();
+            factShareVals.Clear();
+        }
+
+        if(StringToInt(WO_Str(3), 0) != WO_CurrentAreaCode() || !LeaderNear())
+        {
+            ReleaseAll();
+            return;
         }
         now = theGame.GetEngineTimeAsSeconds();
         gap = now - lastSnapshotAt;
@@ -8143,8 +8196,9 @@ class r_CoopEnemies
         return true;
     }
 
-    // "jr epoch tick trackedQuest highlightedObjective scene skipSeq skipValue count {tag status}"; the tick
-    // changes every send so a member that joins later still gets it (the client passes unchanged state once)
+    // "jr epoch tick trackedQuest highlightedObjective scene skipSeq skipValue count {tag status} rewardSeq
+    // rewardCount {seq reward multiplier onItems}"; the tick changes every send so a member that joins later
+    // still gets it (the client passes unchanged state once)
     private function SendJournal(now : float)
     {
         var text : string;
@@ -8162,6 +8216,12 @@ class r_CoopEnemies
         {
             // tags can contain spaces ("Win unique card from crossroads innkeeper A485F434-...")
             text += " " + CoopEncode(NameToString(journalTags[i])) + " " + journalStatus[i];
+        }
+        text += " " + rewardSeq + " " + rewardNames.Size();
+        for(i = 0; i < rewardNames.Size(); i += 1)
+        {
+            text += " " + rewardSeqs[i] + " " + CoopEncode(NameToString(rewardNames[i]))
+                + " " + FloatToStringPrec(rewardMults[i], 2) + " " + rewardItemMults[i];
         }
         WO_Send(text);
         lastJournalSend = now;
@@ -8342,6 +8402,8 @@ class r_CoopEnemies
             }
         }
 
+        ApplyLeaderRewards(idx, count);
+
         // after the statuses: a quest the leader just activated can be tracked here too
         ApplyLeaderTracking(trackedTag, highlightedTag);
     }
@@ -8383,6 +8445,201 @@ class r_CoopEnemies
         }
     }
 
+    // ---------------------------------------------------------------- quest rewards
+
+    // Every reward the game hands this player passes through CR4Game.OnGiveReward, whichever quest, scene or
+    // place pays it, so that is where they are all caught.
+    public function OnRewardGiven(target : CEntity, rewardName : name)
+    {
+        var mult : SRewardMultiplier;
+        var onItems : int;
+
+        if(target != thePlayer || !IsNameValid(rewardName))
+        {
+            return;   // a reward put into a chest belongs to that chest, which each world has its own of
+        }
+        RememberOwnReward(rewardName);
+        if(applyingReward)
+        {
+            return;   // one of the leader's, being given here: it does not go back out
+        }
+        // read before the game's own handler, which takes the multiplier off again once it has paid
+        mult = thePlayer.GetRewardMultiplierData(rewardName);
+        if(mult.isItemMultiplier)
+        {
+            onItems = 1;
+        }
+        rewardSeq += 1;
+        rewardNames.PushBack(rewardName);
+        rewardSeqs.PushBack(rewardSeq);
+        rewardMults.PushBack(mult.rewardMultiplier);
+        rewardItemMults.PushBack(onItems);
+        if(rewardNames.Size() > 8)
+        {
+            rewardNames.Erase(0);
+            rewardSeqs.Erase(0);
+            rewardMults.Erase(0);
+            rewardItemMults.Erase(0);
+        }
+        rewardsShared += 1;
+        lastJournalSend = -999;   // with the next journal list, now rather than in a second
+    }
+
+    // The leader's quest rewards, paid here too: the leader sends the reward's name and this game works out
+    // what it is worth, so a member of another level gets the experience its own level earns. Only rewards
+    // from after this member joined - replaying an hour of someone else's quests would pay it for a journey it
+    // was never on - and never one this game has just paid itself, which is what two players finishing the
+    // same quest would otherwise come to.
+    private function ApplyLeaderRewards(idx : int, count : int)
+    {
+        var rewardName : name;
+        var mult : float;
+        var seq, leaderSeq, onItems, n, i : int;
+
+        if(idx + 1 >= count)
+        {
+            return;   // a leader from before this change says nothing about rewards
+        }
+        leaderSeq = StringToInt(WO_Str(idx), 0);
+        n = StringToInt(WO_Str(idx + 1), 0);
+        idx += 2;
+        if(rewardBaseEpoch != leaderEpoch)
+        {
+            // just joined, or the leader restarted: what it paid before that is not this member's to earn
+            rewardBaseEpoch = leaderEpoch;
+            leaderRewardSeen = leaderSeq;
+            return;
+        }
+        for(i = 0; i < n && idx + 3 < count; i += 1)
+        {
+            seq = StringToInt(WO_Str(idx), 0);
+            rewardName = WO_NameAt(idx + 1);
+            mult = StringToFloat(WO_Str(idx + 2), 1.0);
+            onItems = StringToInt(WO_Str(idx + 3), 0);
+            idx += 4;
+            if(seq <= leaderRewardSeen || !IsNameValid(rewardName))
+            {
+                continue;   // heard already; the list is sent again against a lost packet
+            }
+            leaderRewardSeen = seq;
+            if(GaveRewardItself(rewardName))
+            {
+                rewardsOwn += 1;
+                continue;
+            }
+            // What the leader haggled the reward up (or down) to: its dialogue was not this player's, so
+            // without this a member is paid the plain sum for a quest its friend talked the price up on. The
+            // game's own handler takes the multiplier off again once it has paid.
+            if(mult != 1.0)
+            {
+                thePlayer.SetRewardMultiplier(rewardName, mult, onItems == 1);
+                rewardsHaggled += 1;
+            }
+            applyingReward = true;
+            theGame.GiveReward(rewardName, thePlayer);
+            applyingReward = false;
+            if(mult != 1.0)
+            {
+                // the game's handler only clears it when the reward paid crowns, and this one is ours to clear
+                thePlayer.RemoveRewardMultiplier(rewardName);
+            }
+            RememberLeaderReward(rewardName);
+            rewardsApplied += 1;
+            lastRewardApplied = rewardName;
+        }
+    }
+
+    private function RememberLeaderReward(rewardName : name)
+    {
+        var now : float;
+        var i : int;
+
+        now = theGame.GetEngineTimeAsSeconds();
+        i = leaderGave.FindFirst(rewardName);
+        if(i >= 0)
+        {
+            leaderGaveAt[i] = now;
+            return;
+        }
+        leaderGave.PushBack(rewardName);
+        leaderGaveAt.PushBack(now);
+        if(leaderGave.Size() > 32)
+        {
+            leaderGave.Erase(0);
+            leaderGaveAt.Erase(0);
+        }
+    }
+
+    // This game's own quest paying a reward its leader has already paid it for. `GaveRewardItself` catches the
+    // other order - this game got there first, so the leader's copy is dropped - but not this one, and gold and
+    // items cannot be taken back once they are in the pack, so it has to be refused rather than undone. The
+    // member usually trails its leader through a quest by minutes, not seconds, which is why this reaches as
+    // far back as the other direction does and not merely far enough for the cutscene case that found it.
+    public function SkipOwnReward(target : CEntity, rewardName : name) : bool
+    {
+        var i : int;
+
+        if(applyingReward || GetRole() != 2 || target != thePlayer || !IsNameValid(rewardName))
+        {
+            return false;
+        }
+        i = leaderGave.FindFirst(rewardName);
+        if(i < 0 || theGame.GetEngineTimeAsSeconds() - leaderGaveAt[i] >= SameStepWindow())
+        {
+            return false;
+        }
+        // the game's own handler would have taken this off once it had paid, and it is not going to run
+        thePlayer.RemoveRewardMultiplier(rewardName);
+        rewardsRefused += 1;
+        lastRewardApplied = rewardName;
+        return true;
+    }
+
+    private function RememberOwnReward(rewardName : name)
+    {
+        var now : float;
+        var i : int;
+
+        now = theGame.GetEngineTimeAsSeconds();
+        i = gotRewards.FindFirst(rewardName);
+        if(i >= 0)
+        {
+            gotRewardAt[i] = now;
+            return;
+        }
+        gotRewards.PushBack(rewardName);
+        gotRewardAt.PushBack(now);
+        if(gotRewards.Size() > 32)
+        {
+            gotRewards.Erase(0);
+            gotRewardAt.Erase(0);
+        }
+    }
+
+    // How long two games are taken to be on the same quest step. Ten minutes: long enough that two players
+    // working through one quest at their own pace are not paid twice for it, short enough that a reward which
+    // can honestly be earned again - a horse race - still pays. Both directions use it, because they are the
+    // same question asked from either side, and a different answer each way would make the outcome depend on
+    // nothing but which game happened to get there first.
+    private function SameStepWindow() : float
+    {
+        return 600.0;
+    }
+
+    private function GaveRewardItself(rewardName : name) : bool
+    {
+        var i : int;
+
+        i = gotRewards.FindFirst(rewardName);
+        return i >= 0 && theGame.GetEngineTimeAsSeconds() - gotRewardAt[i] < SameStepWindow();
+    }
+
+    // the bots have no quest to finish: they name a reward
+    public function GiveRewardForTest(rewardName : name)
+    {
+        theGame.GiveReward(rewardName, thePlayer);
+    }
+
     // ---------------------------------------------------------------- quest facts
 
     // A save was loaded: fact changes count from here (the journal list works the same way).
@@ -8407,6 +8664,44 @@ class r_CoopEnemies
         return factsReady;
     }
 
+    // How much of a fact's sum here was mirrored from the leader rather than earned in this game. Kept for
+    // 64 facts, which is more than a session's quest work touches; the oldest goes when it fills, and losing
+    // one only means its next overlap is not caught.
+    private function LeaderFactShare(id : string) : int
+    {
+        var i : int;
+
+        i = factShareIds.FindFirst(id);
+        if(i < 0)
+        {
+            return 0;
+        }
+        return factShareVals[i];
+    }
+
+    private function SetLeaderFactShare(id : string, value : int)
+    {
+        var i : int;
+
+        i = factShareIds.FindFirst(id);
+        if(i >= 0)
+        {
+            factShareVals[i] = value;
+            return;
+        }
+        if(value == 0)
+        {
+            return;
+        }
+        factShareIds.PushBack(id);
+        factShareVals.PushBack(value);
+        if(factShareIds.Size() > 64)
+        {
+            factShareIds.Erase(0);
+            factShareVals.Erase(0);
+        }
+    }
+
     // "fx epoch tick page pages count {id sum}": one page of the facts this session changed, in turn
     private function SendFacts(now : float)
     {
@@ -8426,11 +8721,13 @@ class r_CoopEnemies
     }
 
     // Forward only, like the journal: a fact goes up to the leader's sum, never down (a member that is
-    // further along keeps its own value).
+    // further along keeps its own value). What this game's own play put into a fact is counted apart from what
+    // was mirrored here, because the two add up: both players reaching the same quest step raised the same
+    // fact, and a sum holding two games' worth is not what either game has done.
     private function OnFacts(sender : string, count : int)
     {
         var id : string;
-        var sum, current, n, i, idx : int;
+        var sum, current, share, mine, want, n, i, idx : int;
 
         if(GetRole() != 2 || sender != leaderName || leaderEpoch == 0 || count < 6 || StringToInt(WO_Str(1), 0) != leaderEpoch)
         {
@@ -8446,10 +8743,32 @@ class r_CoopEnemies
             idx += 2;
 
             current = FactsQuerySum(id);
-            if(sum > current)
+            share = LeaderFactShare(id);
+            mine = current - share;
+            if(mine < 0)
             {
-                FactsAdd(id, sum - current);
+                mine = 0;   // the fact was cleared under us, or the share is from before a reload
+            }
+            want = sum;
+            if(mine > want)
+            {
+                want = mine;   // further along than the leader: that progress is this game's own
+            }
+            if(want > current)
+            {
+                FactsAdd(id, want - current);
+                SetLeaderFactShare(id, share + want - current);
                 factsApplied += 1;
+                lastFactApplied = id;
+            }
+            else if(want < current)
+            {
+                // Both games did the same thing and the sum holds both: put it back to one game's worth.
+                // FactsSet is a remove and an add, so the fact's separate entries and their times go with it,
+                // which is why this is only reached when the sum is actually wrong.
+                FactsSet(id, want);
+                SetLeaderFactShare(id, want - mine);
+                factsCorrected += 1;
                 lastFactApplied = id;
             }
         }
@@ -9628,6 +9947,24 @@ function OnQuestObjectiveEvent(journalQuest : CJournalQuest, journalObjective : 
         client.getCoopEnemies().OnJournalChange(journalObjective);
     }
     return wrappedMethod(journalQuest, journalObjective);
+}
+
+// where every reward in the game is paid: a quest's, a scene's, a place discovered
+@wrapMethod(CR4Game)
+function OnGiveReward(target : CEntity, rewardName : name, rewrd : SReward)
+{
+    var client : r_MultiplayerClient;
+
+    client = theGame.r_getMultiplayerClient();
+    if(client)
+    {
+        if(client.getCoopEnemies().SkipOwnReward(target, rewardName))
+        {
+            return true;   // the leader's copy of this very reward was paid here moments ago
+        }
+        client.getCoopEnemies().OnRewardGiven(target, rewardName);
+    }
+    return wrappedMethod(target, rewardName, rewrd);
 }
 
 // Which attack it is, the same in every copy of a monster: the task's class and attack type (its animation set)
