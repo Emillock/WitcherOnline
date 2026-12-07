@@ -474,6 +474,11 @@ class r_CoopEnemies
     private var journalIndexTags : array<name>;
     private var journalIndexEntries : array<CJournalBase>;
     private var journalIndexBuiltAt : float;
+    // tags that arrive changed: the game keeps a Latin-1 letter in a tag as one byte (0xF3 in a Polish tag), the client reads
+    // text as UTF-8, and a name can only be made from what it read; keyed by the form a tag takes on the wire
+    private var journalWireTags : array<name>;
+    private var journalWireEntries : array<CJournalBase>;
+    private var journalWireBuiltAt : float;
 
     // quest rewards this game handed its own player, newest last, and the counter that names them; sent with
     // the journal list, so a member earns what the leader's quests paid out
@@ -810,12 +815,16 @@ class r_CoopEnemies
     public var graphEndsPlayed : int;
     public var journalApplied : int;
     public var snapsApplied : int;      // entries taken from a snapshot page rather than the change list
+    private var journalMirrorOff : bool;   // tests: the leader's journal is heard, not applied (SetJournalMirrorForTest)
+    private var heardTags : array<name>;   // ...and what it said, entry by entry
+    private var heardStatus : array<int>;
     public var snapPages : int;         // snapshot pages heard
     public var lastSnapApplied : name;
     public var lastSnapStatus : int;
     public var lastJournalApplied : name;
     public var journalMessages : int;   // journal lists accepted from the leader
     public var journalMissing : int;    // entries this game could not find
+    public var journalWireFound : int;  // ...found only by the form their tag takes on the wire
     public var lastJournalSeen : string;
     public var trackedApplied : int;
     public var lastTrackedApplied : name;
@@ -998,8 +1007,9 @@ class r_CoopEnemies
             }
 
             // the leader's snapshots also stop while its game sits in a menu; far from the leader, this world
-            // runs its own monsters again
-            if(now - lastSnapshotAt > 8.0 || !LeaderNear())
+            // runs its own monsters again. A leader in a scene or whose game has stopped is held as its copies are,
+            // to the same 30 s: this let them all go at 8 s, past which the copies' own hold never got to count.
+            if(!LeaderNear() || now - lastSnapshotAt > 30.0 || (now - lastSnapshotAt > 8.0 && !LeaderHeld(now)))
             {
                 ReleaseAll();
             }
@@ -7191,6 +7201,12 @@ class r_CoopEnemies
         return false;
     }
 
+    // the leader is in a scene or its whole game has stopped, so its silence is no sign its monsters are gone
+    private function LeaderHeld(now : float) : bool
+    {
+        return PlayerInScene(leaderName) || LeaderSilent(now);
+    }
+
     private function UpdatePuppets(now : float)
     {
         var p : r_CoopPuppet;
@@ -8356,6 +8372,11 @@ class r_CoopEnemies
             tag = WO_NameAt(idx);
             status = StringToInt(WO_Str(idx + 1), 0);
             idx += 2;
+            if(journalMirrorOff)
+            {
+                HearJournal(tag, status);
+                continue;
+            }
 
             journalEntry = FindJournalEntry(tag);
             if(!journalEntry)
@@ -8376,6 +8397,46 @@ class r_CoopEnemies
                 }
             }
         }
+    }
+
+    // quest_graph: with the mirror off a member takes nothing from the leader's journal but keeps what it heard, so
+    // whatever moves its journal is its own quest graph, and that can be held against the leader's
+    public function SetJournalMirrorForTest(on : bool)
+    {
+        journalMirrorOff = !on;
+        heardTags.Clear();
+        heardStatus.Clear();
+    }
+
+    private function HearJournal(tag : name, status : int)
+    {
+        var at : int;
+
+        at = heardTags.FindFirst(tag);
+        if(at < 0)
+        {
+            heardTags.PushBack(tag);
+            heardStatus.PushBack(status);
+        }
+        else
+        {
+            heardStatus[at] = status;
+        }
+    }
+
+    public function HeardCount() : int
+    {
+        return heardTags.Size();
+    }
+
+    public function HeardTagAt(i : int) : name
+    {
+        return heardTags[i];
+    }
+
+    public function HeardStatusAt(i : int) : int
+    {
+        return heardStatus[i];
     }
 
     // the bots have no second save to join with: this drops the change list, leaving the snapshot as the only
@@ -8420,6 +8481,11 @@ class r_CoopEnemies
             idx += 2;
 
             lastJournalSeen = NameToString(tag) + "=" + status;
+            if(journalMirrorOff)
+            {
+                HearJournal(tag, status);
+                continue;
+            }
             journalEntry = FindJournalEntry(tag);
             if(!journalEntry)
             {
@@ -9228,7 +9294,36 @@ class r_CoopEnemies
         {
             return journalIndexEntries[i];
         }
+        if(journalWireBuiltAt != journalIndexBuiltAt)
+        {
+            BuildJournalWireIndex();
+        }
+        i = journalWireTags.FindFirst(tag);
+        if(i >= 0)
+        {
+            journalWireFound += 1;
+            return journalWireEntries[i];
+        }
         return NULL;
+    }
+
+    private function BuildJournalWireIndex()
+    {
+        var wire : name;
+        var i : int;
+
+        journalWireTags.Clear();
+        journalWireEntries.Clear();
+        for(i = 0; i < journalIndexTags.Size(); i += 1)
+        {
+            wire = WO_ToName(NameToString(journalIndexTags[i]));
+            if(wire != journalIndexTags[i])
+            {
+                journalWireTags.PushBack(wire);
+                journalWireEntries.PushBack(journalIndexEntries[i]);
+            }
+        }
+        journalWireBuiltAt = journalIndexBuiltAt;
     }
 
     // Quests this game knows and their objectives, by unique tag: GetEntryByTag doesn't find objectives that
