@@ -29,6 +29,9 @@ statemachine class r_RemotePlayer
     public var lastMovementSequence : int;
     public var id      : string;
     public var lastUpdate : float;
+    public var moveAt : float;            // when its last movement packet came
+    public var liveAt : float;            // when two came close together: its game's own scripts sending, not the
+                                          // client's once-a-second keepalive for a game that has stalled
     public var lastTargPos : Vector;   // where we were told this player stood a third of a second ago, when that
     public var lastTargAt : float;     // was sampled, and whether it has moved since: a ghost whose target stands
     public var targetMoving : bool;    // still is not walking, whatever centimetre it may be short of it
@@ -6641,11 +6644,16 @@ statemachine class r_RemotePlayer
             posSeenAt = now;
         }
 
-        // its own game put it somewhere else: fast travel, a quest, a test lifting a wedged horse out
+        // its own game put it somewhere else: fast travel, a quest, a test lifting a wedged horse out. The
+        // largest within half a second is kept: a teleport and the step off a horse a frame later are one move,
+        // and keeping only the 1.5 m step charged the copy's 6.6 m follow of it as a jump.
         if(carryAt > 0 && VecDistance(carryTold, pos) > 1.0)
         {
-            toldJumpFar = VecDistance(carryTold, pos);
-            toldJumpAt = now;
+            if(now - toldJumpAt > 0.5 || VecDistance(carryTold, pos) > toldJumpFar)
+            {
+                toldJumpFar = VecDistance(carryTold, pos);
+                toldJumpAt = now;
+            }
         }
 
         here = body.GetWorldPosition();

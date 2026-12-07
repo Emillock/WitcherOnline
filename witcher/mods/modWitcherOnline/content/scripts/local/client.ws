@@ -4425,6 +4425,11 @@ statemachine class r_MultiplayerClient
         p.speed = speed;
         p.area = area;
         p.lastUpdate = now;
+        if(now - p.moveAt < 0.3)
+        {
+            p.liveAt = now;
+        }
+        p.moveAt = now;
     }
 
     public function updatePlayerData(serverPlayerId : int, idName : name, movementSequence : int, x : float, y : float, z : float, w : float, heading : float, speed : float, 

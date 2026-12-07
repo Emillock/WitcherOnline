@@ -599,6 +599,8 @@ class r_CoopEnemies
     public var puppetsSpawned : int;
     public var puppetsKilled : int;  // puppets that died with the leader's monster
     public var puppetsTimedOut : int;  // puppets dropped because the leader stopped sending them
+    public var leaderSilences : int;      // member: times its leader's game went quiet and its copies were held through it
+    private var leaderSilentSince : float;
     public var puppetsFreed : int;     // puppets killed here that stayed standing and were let go
     public var puppetsLaidDown : int;  // dead copies that kept their feet and were put down (LayBodyDown)
     public var bodiesSettled : int;    // dead copies whose body was on the ground when it was looked at
@@ -1716,6 +1718,8 @@ class r_CoopEnemies
         wasAlive = true;
         killsCredited = 0;
         puppetsTimedOut = 0;
+        leaderSilences = 0;
+        leaderSilentSince = 0;
         puppetsFreed = 0;
         puppetsLaidDown = 0;
         bodiesSettled = 0;
@@ -7164,13 +7168,47 @@ class r_CoopEnemies
         return npc.ForceAIBehavior(tree, BTAP_AboveCombat);
     }
 
+    // The leader's own scripts quiet for a second, where they send movement thirty times a second even standing
+    // still: a hitch or a loading screen, not its monsters gone. Neither lastUpdate (the server's relays) nor the
+    // movement number (the native client's keepalive, once a second) stops for a game that has frozen.
+    private function LeaderSilent(now : float) : bool
+    {
+        var players : array<r_RemotePlayer>;
+        var i : int;
+
+        if(leaderName == "")
+        {
+            return false;
+        }
+        players = theGame.r_getMultiplayerClient().getPlayers();
+        for(i = 0; i < players.Size(); i += 1)
+        {
+            if(players[i] && players[i].username == leaderName)
+            {
+                return players[i].liveAt > 0 && now - players[i].liveAt > 1.0;
+            }
+        }
+        return false;
+    }
+
     private function UpdatePuppets(now : float)
     {
         var p : r_CoopPuppet;
         var graph : string;
         var current : float;
         var i : int;
+        var silent : bool;
 
+        silent = puppets.Size() > 0 && LeaderSilent(now);
+        if(silent && leaderSilentSince == 0)
+        {
+            leaderSilentSince = now;
+            leaderSilences += 1;
+        }
+        else if(!silent)
+        {
+            leaderSilentSince = 0;
+        }
         for(i = puppets.Size() - 1; i >= 0; i -= 1)
         {
             p = puppets[i];
@@ -7179,11 +7217,12 @@ class r_CoopEnemies
                 puppets.Erase(i);
                 continue;
             }
-            // The leader's game sends nothing while a scene plays there. Hold the copy by stopping its clock,
+            // The leader's game sends nothing while a scene plays there, nor while it stalls (a 6.5 s hitch let a
+            // member's copies go and their monsters loose). Hold the copy by stopping its clock,
             // not by skipping the check: skipping it left the copy stale, and it went the instant the scene ended,
             // before the snapshot that says it died could arrive. Capped, so a leader whose scene flag stuck
             // cannot keep its monsters standing here for as long as the party lasts.
-            if(PlayerInScene(leaderName))
+            if(PlayerInScene(leaderName) || silent)
             {
                 if(p.heldSince == 0)
                 {
