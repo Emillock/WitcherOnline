@@ -14,10 +14,19 @@ public function r_getMultiplayerClient(): r_MultiplayerClient
     return this.r_multiplayerClient;
 }
 
+// The time everything in this mod is measured by. The engine's own clock goes back to the save's when one is loaded,
+// while this mod's objects live on: every "a second since the last one" then waited for as long as had been played
+// since that save, and a leader who reloaded sent nothing till then.
+function WO_Now() : float
+{
+    return theGame.r_getMultiplayerClient().Now();
+}
+
 @wrapMethod(CR4Player)
 function OnSpawned(spawnData: SEntitySpawnData) 
 {    
-    theGame.r_getMultiplayerClient().setSpawnTime(theGame.GetEngineTimeAsSeconds());
+    theGame.r_getMultiplayerClient().KeepClock();
+    theGame.r_getMultiplayerClient().setSpawnTime(WO_Now());
     theGame.r_getMultiplayerClient().startTick();
 
     wrappedMethod(spawnData);
@@ -201,7 +210,7 @@ function OnAfterLoadingScreenGameStart()
 {
     wrappedMethod();
     theGame.r_getMultiplayerClient().setInGame(true);
-    theGame.r_getMultiplayerClient().setSpawnTime(theGame.GetEngineTimeAsSeconds());
+    theGame.r_getMultiplayerClient().setSpawnTime(WO_Now());
     theGame.r_getMultiplayerClient().setEmote(-1);
 
     theInput.MP_newSharedutilsOnelinersManager();
@@ -255,7 +264,7 @@ function OnGameLoadInitFinishedSuccess()
 function PlayHitAnimation(damageAction : W3DamageAction, animType : EHitReactionType)
 {
     wrappedMethod(damageAction, animType);
-    theGame.r_getMultiplayerClient().setLastHit(theGame.GetEngineTimeAsSeconds());
+    theGame.r_getMultiplayerClient().setLastHit(WO_Now());
 }
 
 @wrapMethod(CR4Player)
@@ -265,7 +274,7 @@ function PerformParryCheck( parryInfo : SParryInfo) : bool
     parried = wrappedMethod(parryInfo);
     if(parried)
     {
-        theGame.r_getMultiplayerClient().setLastParry(theGame.GetEngineTimeAsSeconds());
+        theGame.r_getMultiplayerClient().setLastParry(WO_Now());
     }
     return parried;
 }
@@ -277,7 +286,7 @@ function PerformCounterCheck( parryInfo : SParryInfo) : bool
     parried = wrappedMethod(parryInfo);
     if(parried)
     {
-        theGame.r_getMultiplayerClient().setLastParry(theGame.GetEngineTimeAsSeconds());
+        theGame.r_getMultiplayerClient().setLastParry(WO_Now());
     }
     return parried;
 }
@@ -296,7 +305,7 @@ function OnFinisherStart()
         theGame.r_getMultiplayerClient().setFinisherMonster(false);
     }
 
-    theGame.r_getMultiplayerClient().setLastFinisher(theGame.GetEngineTimeAsSeconds());
+    theGame.r_getMultiplayerClient().setLastFinisher(WO_Now());
 }
 
 @wrapMethod(CR4Player)
@@ -340,11 +349,11 @@ function PrepareToAttack( optional target : CActor, optional action : EBufferAct
 
     if(action == EBAT_LightAttack)
     {
-        theGame.r_getMultiplayerClient().setLastLightTime(theGame.GetEngineTimeAsSeconds());
+        theGame.r_getMultiplayerClient().setLastLightTime(WO_Now());
     }
     else if(action == EBAT_HeavyAttack)
     {
-        theGame.r_getMultiplayerClient().setLastHeavyTime(theGame.GetEngineTimeAsSeconds());
+        theGame.r_getMultiplayerClient().setLastHeavyTime(WO_Now());
     }
 }
 
@@ -353,7 +362,7 @@ function ChangeStateTo( _NewStateN : name )
 {   
     if(_NewStateN == 'Jump')
     {
-        theGame.r_getMultiplayerClient().setLastJumpTime(theGame.GetEngineTimeAsSeconds());
+        theGame.r_getMultiplayerClient().setLastJumpTime(WO_Now());
     }
     wrappedMethod(_NewStateN);
 }
@@ -363,11 +372,11 @@ function EvadePressed( bufferAction : EBufferActionType )
 {
     if(bufferAction == EBAT_Dodge)
     {
-        theGame.r_getMultiplayerClient().setLastDodgeTime(theGame.GetEngineTimeAsSeconds());
+        theGame.r_getMultiplayerClient().setLastDodgeTime(WO_Now());
     }
     else if(bufferAction == EBAT_Roll)
     {
-        theGame.r_getMultiplayerClient().setLastRollTime(theGame.GetEngineTimeAsSeconds());
+        theGame.r_getMultiplayerClient().setLastRollTime(WO_Now());
     }
     wrappedMethod(bufferAction);
 }
@@ -383,7 +392,7 @@ function CastSign(optional skipCastingAnimation : bool) : bool
     cast = wrappedMethod(skipCastingAnimation);
     if(cast && theGame.r_getMultiplayerClient())
     {
-        theGame.r_getMultiplayerClient().setLastSignTime(theGame.GetEngineTimeAsSeconds());
+        theGame.r_getMultiplayerClient().setLastSignTime(WO_Now());
         theGame.r_getMultiplayerClient().RecordSignCast(this);
     }
     return cast;
@@ -450,7 +459,7 @@ function PlayerStartAction( playerAction : EPlayerExplorationAction, optional an
     if(val)
     {
         theGame.r_getMultiplayerClient().setLastAction(playerAction);
-        theGame.r_getMultiplayerClient().setLastActionTime(theGame.GetEngineTimeAsSeconds());
+        theGame.r_getMultiplayerClient().setLastActionTime(WO_Now());
     }
 
     return val;

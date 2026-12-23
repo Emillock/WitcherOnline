@@ -400,6 +400,16 @@ class r_CoopHurt
     public var viaHorse : bool;      // leader: ...a hit on the member's horse
 }
 
+// a quest reward of the leader's that was paid here
+class r_CoopReward
+{
+    public var seq : int;            // the leader's counter for it
+    public var rewardName : name;
+    public var mult : float;
+    public var onItems : bool;       // the multiplier is on the items, not the crowns
+    public var mark : int;           // rewardMark once it was paid
+}
+
 class r_CoopAck
 {
     public var user : string;
@@ -490,8 +500,16 @@ class r_CoopEnemies
     private var applyingReward : bool;
     private var gotRewards : array<name>;      // rewards this game gave itself, and when: not given twice
     private var gotRewardAt : array<float>;
+    private var gotRewardMarks : array<int>;
     private var leaderGave : array<name>;      // ...and the ones its leader's quests paid for it, likewise
     private var leaderGaveAt : array<float>;
+    private var leaderGaveMarks : array<int>;
+    // Every reward moves the mark on and leaves it in the save as a fact, so after a load the saved mark says which
+    // rewards the loaded game has had and which went with the game that was abandoned (SettleRewards).
+    private var rewardMark : int;
+    private var rewardsUnsettled : bool;           // a save was loaded and that has not been worked out yet
+    private var leaderPaid : array<r_CoopReward>;  // the leader's rewards paid here since this member joined
+    private var leaderOwed : array<r_CoopReward>;  // ...and the ones a reload took back, to be paid again
     private var factShareIds : array<string>;  // how much of a fact's sum here came from the leader, not from
     private var factShareVals : array<int>;    // this game's own play: what to discount when the two overlap
     private var factCorrectOff : bool;         // the tests' way to leave an overshot fact alone, to measure it
@@ -837,6 +855,7 @@ class r_CoopEnemies
     public var rewardsOwn : int;        // member: ...skipped, this game had just paid them itself
     public var rewardsHaggled : int;    // member: ...paid at what the leader's dialogue haggled them to
     public var rewardsRefused : int;    // member: this game's OWN copy of a reward its leader had just paid it
+    public var rewardsRepaid : int;     // member: leader's rewards paid again after a reload took them back
     public var factsCorrected : int;    // member: facts both games raised, put back to one game's worth
     public var lastRewardApplied : name;
 
@@ -912,7 +931,7 @@ class r_CoopEnemies
         }
 
         EnsureIds();
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         if(thePlayer.IsAlive() != wasAlive)
         {
             wasAlive = thePlayer.IsAlive();
@@ -1001,6 +1020,8 @@ class r_CoopEnemies
                 rewardBaseEpoch = 0;   // a party left and rejoined: what it paid in between is not ours either
                 factShareIds.Clear();  // and what a past leader's facts put here now counts as this game's own
                 factShareVals.Clear();
+                leaderTrackedQuest = '';   // the leader's focus applies again, whatever was tracked meanwhile
+                leaderHighlighted = '';
                 lastSnapshotSeq = 0;
                 hurtAck = 0;
                 delayedHurts.Clear();
@@ -1031,10 +1052,13 @@ class r_CoopEnemies
                 SendEveryoneAway();   // the leader went quiet: nobody is left standing for it
             }
         }
-        else if(puppets.Size() > 0 || suppressed.Size() > 0 || mirrors.Size() > 0)
+        else
         {
-            ReleaseAll();
-            leaderName = "";
+            if(puppets.Size() > 0 || suppressed.Size() > 0 || mirrors.Size() > 0)
+            {
+                ReleaseAll();
+            }
+            leaderName = "";   // also with nothing to release: joining the same leader again starts over
         }
         if(role != 2 && !wasHost && armedGhosts.Size() > 0)
         {
@@ -1260,7 +1284,7 @@ class r_CoopEnemies
         {
             return;
         }
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         sendsInWindow += 1;
         hostSeq += 1;
         body = "";
@@ -1363,7 +1387,7 @@ class r_CoopEnemies
             loop = "#" + e.attackLoop;
         }
         return e.attackTask + "|" + NameToString(e.attackAnim) + loop + "|"
-            + FloatToStringPrec(e.attackAnimAt + theGame.GetEngineTimeAsSeconds() - e.attackNamedAt, 2) + cut + fx;
+            + FloatToStringPrec(e.attackAnimAt + WO_Now() - e.attackNamedAt, 2) + cut + fx;
     }
 
     // Effects a shared monster's tasks play from script (a fugas' vomit through its loop, a bite's blood as it lands, a
@@ -1561,7 +1585,7 @@ class r_CoopEnemies
     private function MoveText(e : r_CoopHostEnemy) : string
     {
         return e.moveKind + ":" + e.moveParam + ":" + NameToString(e.moveAnim) + ":"
-            + FloatToStringPrec(e.moveStartTime + theGame.GetEngineTimeAsSeconds() - e.moveNamedAt, 2);
+            + FloatToStringPrec(e.moveStartTime + WO_Now() - e.moveNamedAt, 2);
     }
 
     private function AcksText() : string
@@ -1696,6 +1720,7 @@ class r_CoopEnemies
         rewardsOwn = 0;
         rewardsHaggled = 0;
         rewardsRefused = 0;
+        rewardsRepaid = 0;
         factsCorrected = 0;
         lastRewardApplied = '';
         rewardNames.Clear();
@@ -1704,8 +1729,12 @@ class r_CoopEnemies
         rewardItemMults.Clear();
         gotRewards.Clear();
         gotRewardAt.Clear();
+        gotRewardMarks.Clear();
         leaderGave.Clear();
         leaderGaveAt.Clear();
+        leaderGaveMarks.Clear();
+        leaderPaid.Clear();
+        leaderOwed.Clear();
         factShareIds.Clear();
         factShareVals.Clear();
         behindTold.Clear();
@@ -2369,7 +2398,7 @@ class r_CoopEnemies
         }
         // one swing that struck a riding member and its horse in the same moment lands once (a damage hit; the
         // effects a task puts straight on the ghost come on their own; two rocks of a volley both land)
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         if(!h.direct)
         {
             for(i = 0; i < hurts.Size(); i += 1)
@@ -2418,7 +2447,7 @@ class r_CoopEnemies
         {
             return;
         }
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         key = user + ":" + IntToString((int)params.effectType);
         if(key == e.directKey && now - e.directAt < 1.0)
         {
@@ -2597,7 +2626,7 @@ class r_CoopEnemies
             // leader's attack was mirrored (an attack started late in the 1.1 s window reaches its hit window up to a
             // second later; after a move under way, the window opens later); any other is an attack of the puppet's own AI
             p = FindPuppetByNpc(npc);
-            if(eventType == AET_DurationStart && p && theGame.GetEngineTimeAsSeconds() - p.attackFrom < 3.5)
+            if(eventType == AET_DurationStart && p && WO_Now() - p.attackFrom < 3.5)
             {
                 puppetAttackEvents += 1;
                 if(npc.GetTarget() != p.attackActor)
@@ -2636,7 +2665,7 @@ class r_CoopEnemies
             // a new attack (one without a task: a counter from its parry task), unless its task runs, or ended but this is
             // still its animation (a bear's task can end before its hit window)
             hitAnim = GetAnimNameFromEventAnimInfo(animInfo);
-            if(!e.taskRunning && (theGame.GetEngineTimeAsSeconds() - e.attackTaskAt > 2.5
+            if(!e.taskRunning && (WO_Now() - e.attackTaskAt > 2.5
                 || (IsNameValid(e.attackAnim) && e.attackAnim != hitAnim) || !AnimOfThisAttack(e, animInfo)))
             {
                 e.attackSeq += 1;
@@ -2657,10 +2686,10 @@ class r_CoopEnemies
             if(e.attackAnim != hitAnim && (!IsNameValid(e.attackAnim) || e.attackTask == "" || AnimOfThisAttack(e, animInfo)))
             {
                 e.attackAnimAt = GetLocalAnimTimeFromEventAnimInfo(animInfo);
-                e.attackNamedAt = theGame.GetEngineTimeAsSeconds();
+                e.attackNamedAt = WO_Now();
                 e.attackAnim = GetAnimNameFromEventAnimInfo(animInfo);
                 HostSend();
-                nextHostSendAt = theGame.GetEngineTimeAsSeconds() + HostInterval();
+                nextHostSendAt = WO_Now() + HostInterval();
             }
             // the target can be momentarily unset: then still the last player it went for
             if(UserOf(npc.GetTarget()) != "")
@@ -2699,7 +2728,7 @@ class r_CoopEnemies
             if(active)
             {
                 p.taskPending = task.CoopAttackId();
-                p.taskPendingAt = theGame.GetEngineTimeAsSeconds();
+                p.taskPendingAt = WO_Now();
                 p.taskPendingFrames = 0;
                 return;
             }
@@ -2708,7 +2737,7 @@ class r_CoopEnemies
                 p.taskPending = "";
                 return;
             }
-            if(p.attackRunningSince >= 0 && theGame.GetEngineTimeAsSeconds() - p.attackRunningSince < 0.5)
+            if(p.attackRunningSince >= 0 && WO_Now() - p.attackRunningSince < 0.5)
             {
                 puppetAttackQuickEnds += 1;
             }
@@ -2729,18 +2758,18 @@ class r_CoopEnemies
         {
             e.taskRunning = false;
             // a hit ended it (an attack can also go on through a hit): members' copies stop it too
-            if(theGame.GetEngineTimeAsSeconds() - e.lastHitAt < 0.5 && !e.attackCut)
+            if(WO_Now() - e.lastHitAt < 0.5 && !e.attackCut)
             {
                 e.attackCut = true;
                 LogSync("LC", e.netId, e.attackSeq, "-");
                 HostSend();
-                nextHostSendAt = theGame.GetEngineTimeAsSeconds() + HostInterval();
+                nextHostSendAt = WO_Now() + HostInterval();
             }
         }
         else
         {
             e.pendingTask = task.CoopAttackId();
-            e.pendingAt = theGame.GetEngineTimeAsSeconds();
+            e.pendingAt = WO_Now();
             e.pendingWall = WO_ClockMs();
             e.pendingFrames = 0;
             e.earlyLogged = 0;
@@ -2769,10 +2798,10 @@ class r_CoopEnemies
             {
                 e.attackLoop += 1;
                 e.attackAnimAt = animTime;
-                e.attackNamedAt = theGame.GetEngineTimeAsSeconds();
+                e.attackNamedAt = WO_Now();
                 LogSync("LE", e.netId, e.attackSeq, NameToString(anim) + "#" + e.attackLoop + "/" + NameToString(eventName));
                 HostSend();
-                nextHostSendAt = theGame.GetEngineTimeAsSeconds() + HostInterval();
+                nextHostSendAt = WO_Now() + HostInterval();
             }
             e.phaseTime = animTime;
             return;
@@ -2786,10 +2815,10 @@ class r_CoopEnemies
         e.attackLoop = 0;
         e.attackAnimAt = animTime;
         e.phaseTime = animTime;
-        e.attackNamedAt = theGame.GetEngineTimeAsSeconds();
+        e.attackNamedAt = WO_Now();
         LogSync("LE", e.netId, e.attackSeq, NameToString(anim) + "/phase " + NameToString(eventName));
         HostSend();
-        nextHostSendAt = theGame.GetEngineTimeAsSeconds() + HostInterval();
+        nextHostSendAt = WO_Now() + HostInterval();
     }
 
     // An animation that started with the current (or pending) attack: its own time is at most the time since the
@@ -2799,7 +2828,7 @@ class r_CoopEnemies
     {
         var start, now : float;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         start = e.attackTaskAt;
         if(e.pendingTask != "")
         {
@@ -2926,7 +2955,7 @@ class r_CoopEnemies
             e.earlyLogged += 1;
             LogSync("LT", e.netId, e.attackSeq, task.CoopAttackId() + "/" + NameToString(GetAnimNameFromEventAnimInfo(animInfo)) + "/"
                 + NameToString(eventName) + "/" + FloatToStringPrec(GetLocalAnimTimeFromEventAnimInfo(animInfo), 2) + "/"
-                + FloatToStringPrec(theGame.GetEngineTimeAsSeconds() - e.attackTaskAt, 2));
+                + FloatToStringPrec(WO_Now() - e.attackTaskAt, 2));
         }
         if(!e || !AnimOfThisAttack(e, animInfo))
         {
@@ -2944,7 +2973,7 @@ class r_CoopEnemies
     // frame's tick
     private function NameAttack(e : r_CoopHostEnemy, eventName : name, animInfo : SAnimationEventAnimInfo)
     {
-        if(IsNameValid(e.attackAnim) || theGame.GetEngineTimeAsSeconds() - e.attackTaskAt > 2.0
+        if(IsNameValid(e.attackAnim) || WO_Now() - e.attackTaskAt > 2.0
             || !CoopActionAnim(GetAnimNameFromEventAnimInfo(animInfo)))
         {
             return;
@@ -2952,11 +2981,11 @@ class r_CoopEnemies
         e.attackAnim = GetAnimNameFromEventAnimInfo(animInfo);
         e.attackAnimAt = GetLocalAnimTimeFromEventAnimInfo(animInfo);
         e.phaseTime = e.attackAnimAt;
-        e.attackNamedAt = theGame.GetEngineTimeAsSeconds();
+        e.attackNamedAt = WO_Now();
         LogSync("LE", e.netId, e.attackSeq, NameToString(e.attackAnim) + "/" + NameToString(eventName));
         PoseLearn(e, e.attackAnim);
         HostSend();
-        nextHostSendAt = theGame.GetEngineTimeAsSeconds() + HostInterval();
+        nextHostSendAt = WO_Now() + HostInterval();
     }
 
     // Enum animation events of the monster itself (OnEnumAnimEvent): many swings have no event for the attack task
@@ -2978,7 +3007,7 @@ class r_CoopEnemies
         {
             return;
         }
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         anim = GetAnimNameFromEventAnimInfo(animInfo);
         animTime = GetLocalAnimTimeFromEventAnimInfo(animInfo);
         if(e.pendingTask == "" && !e.taskRunning && now - e.attackTaskAt > 2.5)
@@ -3023,7 +3052,7 @@ class r_CoopEnemies
             return;
         }
         e.projSeq += 1;
-        e.projAt = theGame.GetEngineTimeAsSeconds();
+        e.projAt = WO_Now();
         e.projTemplate = proj.GetReadableName();
         e.projFrom = proj.GetWorldPosition();
         e.projTo = target;
@@ -3067,7 +3096,7 @@ class r_CoopEnemies
         e.moveAnim = anim;
         e.moveAnimTime = t;
         e.moveStartTime = t;
-        e.moveNamedAt = theGame.GetEngineTimeAsSeconds();
+        e.moveNamedAt = WO_Now();
         e.moveKind = CoopMoveKind(task, anim);
         e.moveParam = CoopMoveParam(task);
         lastMoveTask = task.ToString();
@@ -3082,7 +3111,7 @@ class r_CoopEnemies
         LogSync("LMV", e.netId, e.moveSeq, e.moveKind + "/" + NameToString(anim));
         // right now, not on the next frame's tick
         HostSend();
-        nextHostSendAt = theGame.GetEngineTimeAsSeconds() + HostInterval();
+        nextHostSendAt = WO_Now() + HostInterval();
     }
 
     // member: a move animation started on a puppet (a new one or a restart): the mirrored move it was to make, or
@@ -3109,7 +3138,7 @@ class r_CoopEnemies
         {
             return;
         }
-        if(p.moveKind == kind && !p.moveStarted && theGame.GetEngineTimeAsSeconds() < p.moveUntil)
+        if(p.moveKind == kind && !p.moveStarted && WO_Now() < p.moveUntil)
         {
             MoveStarted(p);
         }
@@ -3121,7 +3150,7 @@ class r_CoopEnemies
         }
         if(p.moveAnimAt < 0)
         {
-            p.moveAnimAt = theGame.GetEngineTimeAsSeconds() - p.movePlayedAt;
+            p.moveAnimAt = WO_Now() - p.movePlayedAt;
             p.moveAnimName = anim;
             LogSync("MM", p.netId, p.moveSeq, NameToString(anim));
         }
@@ -3188,11 +3217,11 @@ class r_CoopEnemies
             return;
         }
         // the latest activation; the move lasts until its animation can be over
-        p.moveActivatedAt = theGame.GetEngineTimeAsSeconds() - p.movePlayedAt;
+        p.moveActivatedAt = WO_Now() - p.movePlayedAt;
         p.moveActStatus = "" + (int)status;
-        p.moveUntil = MaxF(p.moveUntil, theGame.GetEngineTimeAsSeconds() + 1.5);
+        p.moveUntil = MaxF(p.moveUntil, WO_Now() + 1.5);
         p.reactUntil = MaxF(p.reactUntil, p.moveUntil);
-        p.slotAnimAt = theGame.GetEngineTimeAsSeconds();
+        p.slotAnimAt = WO_Now();
     }
 
     // the idle tree stays off until the move is over (a taunt takes longer)
@@ -3200,14 +3229,14 @@ class r_CoopEnemies
     {
         p.moveStarted = true;
         // its locomotion would take the leader's monster's dodge for a run and break the move off
-        p.slotAnimAt = theGame.GetEngineTimeAsSeconds();
+        p.slotAnimAt = WO_Now();
         if(p.moveKind == "taunt")
         {
-            p.moveUntil = MaxF(p.moveUntil, theGame.GetEngineTimeAsSeconds() + 3.0);
+            p.moveUntil = MaxF(p.moveUntil, WO_Now() + 3.0);
         }
         else
         {
-            p.moveUntil = MaxF(p.moveUntil, theGame.GetEngineTimeAsSeconds() + 1.2);
+            p.moveUntil = MaxF(p.moveUntil, WO_Now() + 1.2);
         }
         p.reactUntil = MaxF(p.reactUntil, p.moveUntil);
         puppetMovesStarted += 1;
@@ -3249,7 +3278,7 @@ class r_CoopEnemies
             e.hitBy = GhostOwner(attacker);
         }
         e.hitSeq += 1;
-        e.lastHitAt = theGame.GetEngineTimeAsSeconds();
+        e.lastHitAt = WO_Now();
         e.hitReaction = (int)action.GetHitReactionType();
         LogSync("LH", e.netId, e.attackSeq, IntToString(e.hitReaction));
         nextHostSendAt = 0;
@@ -3657,7 +3686,7 @@ class r_CoopEnemies
         {
             return;
         }
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         n = StringToInt(WO_Str(2), 0);
         idx = 3;
         for(i = 0; i < n && idx + 1 < count; i += 1)
@@ -3927,7 +3956,7 @@ class r_CoopEnemies
             return;
         }
         peopleHeard += 1;
-        peopleHeardAt = theGame.GetEngineTimeAsSeconds();
+        peopleHeardAt = WO_Now();
         n = StringToInt(WO_Str(3), 0);
         heardPeople.Clear();
         heardSpots.Clear();
@@ -3973,7 +4002,7 @@ class r_CoopEnemies
             if(p && p.npc && !p.woundApplied && p.wound != w)
             {
                 p.wound = w;
-                p.woundAt = theGame.GetEngineTimeAsSeconds();
+                p.woundAt = WO_Now();
                 if(!p.alive)
                 {
                     FireWound(p);
@@ -4068,7 +4097,7 @@ class r_CoopEnemies
         d.leader = sender;
         d.epoch = dropEpoch;
         d.netId = netId;
-        d.heardAt = theGame.GetEngineTimeAsSeconds();
+        d.heardAt = WO_Now();
         idx = 4;
         for(i = 0; i < n; i += 1)
         {
@@ -4314,7 +4343,7 @@ class r_CoopEnemies
     {
         var now : float;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         if(gone < 1 || missing == peopleToldNames)
         {
             return;
@@ -4493,7 +4522,7 @@ class r_CoopEnemies
     private function SendSceneNow()
     {
         parkedSentAt = -999;
-        SendParkedHorse(theGame.GetEngineTimeAsSeconds());
+        SendParkedHorse(WO_Now());
     }
 
     // this player's effects that show (CoopShowsEffect), "type:seconds,..." or "-"
@@ -4612,7 +4641,7 @@ class r_CoopEnemies
             p.parkedPos = Vector(StringToFloat(WO_Str(3), 0), StringToFloat(WO_Str(4), 0), StringToFloat(WO_Str(5), 0));
             p.parkedYaw = StringToFloat(WO_Str(6), 0);
         }
-        p.parkedAt = theGame.GetEngineTimeAsSeconds();
+        p.parkedAt = WO_Now();
         if(WO_Str(7) != "")
         {
             ApplyGhostEffects(p, WO_Str(7));
@@ -4635,7 +4664,7 @@ class r_CoopEnemies
         }
         p.inScene = nowInScene;
         p.inCutscene = isCutscene;
-        p.sceneAt = theGame.GetEngineTimeAsSeconds();
+        p.sceneAt = WO_Now();
         if(!IsMyPartyMember(p.username))
         {
             return;
@@ -4664,7 +4693,7 @@ class r_CoopEnemies
         if(wasHost)
         {
             noticeGhostOf = p.username;   // the scene is over; the monsters see them again once it is armed
-            noticeGhostAt = theGame.GetEngineTimeAsSeconds() + 0.3;
+            noticeGhostAt = WO_Now() + 0.3;
         }
     }
 
@@ -4751,7 +4780,7 @@ class r_CoopEnemies
             return;
         }
         waitingFor = waitAsked;
-        waitingUntil = theGame.GetEngineTimeAsSeconds() + 180;
+        waitingUntil = WO_Now() + 180;
         waitsTaken += 1;
         LogSync("CP", 1, 0, waitingFor);
         thePlayer.BlockAllActions('W3CoopWait', true);
@@ -5031,7 +5060,7 @@ class r_CoopEnemies
         {
             thePlayer.DismountVehicle(thePlayer.GetUsedVehicle(), DT_instant);
         }
-        travelGoAt = theGame.GetEngineTimeAsSeconds() + 0.5;
+        travelGoAt = WO_Now() + 0.5;
     }
 
     // Interacting with another player (ghostPlayer.ws): asks to join their party, or to leave it, in the game's own
@@ -5089,7 +5118,7 @@ class r_CoopEnemies
         }
         if(!yes)
         {
-            askLeaveAt = theGame.GetEngineTimeAsSeconds() + 0.3;
+            askLeaveAt = WO_Now() + 0.3;
             return;
         }
         ghost = GhostOf(partyAsked);
@@ -5186,7 +5215,7 @@ class r_CoopEnemies
         }
         EnsureIds();
         throwSeq += 1;
-        throwAts.PushBack(theGame.GetEngineTimeAsSeconds());
+        throwAts.PushBack(WO_Now());
         throwTexts.PushBack(throwSeq + " " + kind + " " + CoopEncode(what)
             + " " + FloatToStringPrec(from.X, 2) + " " + FloatToStringPrec(from.Y, 2) + " " + FloatToStringPrec(from.Z, 2)
             + " " + FloatToStringPrec(to.X, 2) + " " + FloatToStringPrec(to.Y, 2) + " " + FloatToStringPrec(to.Z, 2)
@@ -5384,7 +5413,7 @@ class r_CoopEnemies
             ReleaseAll();
             return;
         }
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         gap = now - lastSnapshotAt;
         if(lastSnapshotAt > 0)
         {
@@ -5570,7 +5599,7 @@ class r_CoopEnemies
         }
 
         me = theGame.r_getMultiplayerClient().getUsername();
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         n = StringToInt(WO_Str(2), 0);
         idx = 3;
         for(i = 0; i < n && idx + 6 < count; i += 1)
@@ -5823,7 +5852,7 @@ class r_CoopEnemies
         var fresh : Vector;
         var now, step : float;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         p = FindPuppet(netId);
         if(!p)
         {
@@ -5870,7 +5899,7 @@ class r_CoopEnemies
             if(p.alive && (attackTask != "" || attackAnimText != "") && !attackCut)
             {
                 p.attackAnimAt = attackAnimAt;
-                p.attackAnimGotAt = theGame.GetEngineTimeAsSeconds();
+                p.attackAnimGotAt = WO_Now();
                 PlayAttack(p, attackTask, attackAnimText, attackTarget, attackGraph);
             }
         }
@@ -5879,7 +5908,7 @@ class r_CoopEnemies
             // the animation follows its task's start; a later one is the attack's next part (a counter: its dodge, then
             // its lunge)
             p.attackAnimAt = attackAnimAt;
-            p.attackAnimGotAt = theGame.GetEngineTimeAsSeconds();
+            p.attackAnimGotAt = WO_Now();
             if(p.attackAnimText == "")
             {
                 p.attackAnimText = attackAnimText;
@@ -6066,7 +6095,7 @@ class r_CoopEnemies
             p.npc.CancelAIBehavior(p.aiId);
             p.aiId = 0;
         }
-        p.reactUntil = theGame.GetEngineTimeAsSeconds() + 0.8;
+        p.reactUntil = WO_Now() + 0.8;
     }
 
     private function MirrorHit(p : r_CoopPuppet, hitBy : string, hitReaction : int)
@@ -6074,7 +6103,7 @@ class r_CoopEnemies
         var action : W3DamageAction;
 
         OpenReactionWindow(p);
-        p.hitMirroredAt = theGame.GetEngineTimeAsSeconds();
+        p.hitMirroredAt = WO_Now();
         LogSync("MH", p.netId, p.attackSeq, IntToString(hitReaction));
         // a hit that dealt damage got through a move (a dodged or parried one deals none): a move on its slot (a taunt,
         // a strafe) stops for its hit reaction
@@ -6111,7 +6140,7 @@ class r_CoopEnemies
     {
         var now : float;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         if(p.graphPending != "" || (p.graphAt > 0 && !p.graphEnded))
         {
             EndGraphAttack(p, -1);
@@ -6159,7 +6188,7 @@ class r_CoopEnemies
         if(StopSlotAttack(p))
         {
             p.graphPending = graph;
-            p.graphDueAt = theGame.GetEngineTimeAsSeconds() + 0.1;
+            p.graphDueAt = WO_Now() + 0.1;
             return true;
         }
         return RaiseGraph(p, graph);
@@ -6189,7 +6218,7 @@ class r_CoopEnemies
             LogSync("MGX", p.netId, p.attackSeq, graph + "/" + NameToString(p.npc.GetBehaviorGraphInstanceName()));
             return false;
         }
-        p.graphAt = theGame.GetEngineTimeAsSeconds();
+        p.graphAt = WO_Now();
         p.graphEnded = false;
         p.graphPoses = 0;
         graphAttacksPlayed += 1;
@@ -6206,7 +6235,7 @@ class r_CoopEnemies
     // ...or its end phase still plays
     private function GraphOnGoing(p : r_CoopPuppet) : bool
     {
-        return GraphPlays(p) && (!p.graphEnded || theGame.GetEngineTimeAsSeconds() - p.graphEndedAt < 2.5);
+        return GraphPlays(p) && (!p.graphEnded || WO_Now() - p.graphEndedAt < 2.5);
     }
 
     // its end phase (with the leader's end attack type, unless -1), as the task's own end sets it
@@ -6223,7 +6252,7 @@ class r_CoopEnemies
         }
         p.npc.SetBehaviorVariable('AttackEnd', 1);
         p.graphEnded = true;
-        p.graphEndedAt = theGame.GetEngineTimeAsSeconds();
+        p.graphEndedAt = WO_Now();
         graphEndsPlayed += 1;
         LogSync("MGE", p.netId, p.attackSeq, IntToString(type));
     }
@@ -6239,7 +6268,7 @@ class r_CoopEnemies
         var now : float;
         var playing, started : bool;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         if(GraphPlays(p))
         {
             return;  // its graph plays this attack (GraphAttack)
@@ -6320,7 +6349,7 @@ class r_CoopEnemies
             p.npc.CancelAIBehavior(p.animAiId);
             p.animAiId = 0;
         }
-        p.reactUntil = MaxF(p.reactUntil, theGame.GetEngineTimeAsSeconds() + seconds);
+        p.reactUntil = MaxF(p.reactUntil, WO_Now() + seconds);
         p.attackActor = actor;
         p.npc.SetAttitude(actor, AIA_Hostile);
         p.npc.NoticeActor(actor);
@@ -6336,7 +6365,7 @@ class r_CoopEnemies
     // broke attacks and spells off.
     private function AimPuppet(p : r_CoopPuppet, actor : CActor)
     {
-        p.aimedAt = theGame.GetEngineTimeAsSeconds();
+        p.aimedAt = WO_Now();
         if(p.npc.GetTarget() == actor)
         {
             return;
@@ -6553,7 +6582,7 @@ class r_CoopEnemies
     {
         var now, window : float;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         StopSlotAttack(p);  // a swing still on its slot would hide the move
         if(p.moveKind != "" && !p.moveStarted)
         {
@@ -6617,7 +6646,7 @@ class r_CoopEnemies
         {
             return false;
         }
-        return p.moveKind == kind && theGame.GetEngineTimeAsSeconds() < p.moveUntil;
+        return p.moveKind == kind && WO_Now() < p.moveUntil;
     }
 
     public function PuppetMoveParam(npc : CNewNPC) : int
@@ -6687,7 +6716,7 @@ class r_CoopEnemies
         {
             return false;
         }
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         // diagnostics while a mirrored attack is due: asked at all, held by a move, another task early
         if(now >= p.attackPlayedAt && now - p.attackFrom < 1.1)
         {
@@ -6742,7 +6771,7 @@ class r_CoopEnemies
     private function StopSlotAttack(p : r_CoopPuppet) : bool
     {
         EndCatchUp(p);
-        if(MaxF(p.slotAttackAt, p.slotMoveAt) <= 0 || theGame.GetEngineTimeAsSeconds() - MaxF(p.slotAttackAt, p.slotMoveAt) > 4.0
+        if(MaxF(p.slotAttackAt, p.slotMoveAt) <= 0 || WO_Now() - MaxF(p.slotAttackAt, p.slotMoveAt) > 4.0
             || !p.npc.GetRootAnimatedComponent())
         {
             return false;
@@ -6766,7 +6795,7 @@ class r_CoopEnemies
         }
         speed = MinF(2.0, 1 + behind / 0.3);
         p.catchUpId = comp.SetAnimationSpeedMultiplier(speed);
-        p.catchUpUntil = theGame.GetEngineTimeAsSeconds() + behind / (speed - 1);
+        p.catchUpUntil = WO_Now() + behind / (speed - 1);
         slotCatchUps += 1;
         LogSync("MC", p.netId, p.attackSeq, FloatToStringPrec(behind, 2));
     }
@@ -6945,11 +6974,11 @@ class r_CoopEnemies
         }
         e.attackAnim = bestAnim;
         e.attackAnimAt = bestTime;
-        e.attackNamedAt = theGame.GetEngineTimeAsSeconds();
+        e.attackNamedAt = WO_Now();
         poseNamed += 1;
         LogSync("LE", e.netId, e.attackSeq, NameToString(bestAnim) + "/pose");
         HostSend();
-        nextHostSendAt = theGame.GetEngineTimeAsSeconds() + HostInterval();
+        nextHostSendAt = WO_Now() + HostInterval();
     }
 
     // how far the snapshot is from `anim` at `time` (bones about their centre, summed, in metres)
@@ -7001,7 +7030,7 @@ class r_CoopEnemies
         {
             wall = WO_ClockMs();
         }
-        syncLog.PushBack(kind + " " + netId + " " + seq + " " + what + " " + FloatToStringPrec(theGame.GetEngineTimeAsSeconds(), 3)
+        syncLog.PushBack(kind + " " + netId + " " + seq + " " + what + " " + FloatToStringPrec(WO_Now(), 3)
             + " wall=" + wall);
     }
 
@@ -7066,7 +7095,7 @@ class r_CoopEnemies
             // ragdoll on, and holding it back left the body standing among the corpses
             return true;
         }
-        return p.moveKind != "" && theGame.GetEngineTimeAsSeconds() < p.moveUntil;
+        return p.moveKind != "" && WO_Now() < p.moveUntil;
     }
 
     // member: a puppet's own projectile (its AI fired it) doesn't fly; the leader's monster's comes as a copy
@@ -7116,7 +7145,7 @@ class r_CoopEnemies
             LogSync("MVX", p.netId, p.moveSeq, anim);
             return false;
         }
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         if(p.moveKind != "")
         {
             TraceMove(p, "replaced by a slot move");
@@ -7444,7 +7473,7 @@ class r_CoopEnemies
         {
             return;
         }
-        if(theGame.GetEngineTimeAsSeconds() < p.hitSoundAt)
+        if(WO_Now() < p.hitSoundAt)
         {
             return;
         }
@@ -7476,7 +7505,7 @@ class r_CoopEnemies
         var speed, now : float;
 
         agent = p.npc.GetMovingAgentComponent();
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         // standing: slow target, a mirrored attack or move playing, or no snapshot lately (stalled link)
         if(!puppetLocomotion || p.targetSpeed < 0.4 || now - p.slotAnimAt < 1.2 || now - p.lastTargetAt > 0.5)
         {
@@ -7542,7 +7571,7 @@ class r_CoopEnemies
         var here, aim : Vector;
         var dist, slide, now : float;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         here = p.npc.GetWorldPosition();
         MeasureStep(p, here, now);
         slide = ClampF(snapPeriod * 1.5, 0.05, 0.3);
@@ -7636,7 +7665,7 @@ class r_CoopEnemies
     private function KillPuppet(p : r_CoopPuppet)
     {
         p.alive = false;
-        p.killedAt = theGame.GetEngineTimeAsSeconds();
+        p.killedAt = WO_Now();
         puppetsKilled += 1;
         StopSlotAttack(p);
         ClearSlotAnim(p);   // whatever is on the slot, the death animation needs the body back
@@ -7701,7 +7730,7 @@ class r_CoopEnemies
         b = new r_CoopBody in this;
         b.npc = p.npc;
         b.netId = p.netId;
-        b.killedAt = theGame.GetEngineTimeAsSeconds();
+        b.killedAt = WO_Now();
         bodies.PushBack(b);
     }
 
@@ -7970,7 +7999,7 @@ class r_CoopEnemies
             return;
         }
         // the base game plays its hit sound a moment later, off the hit animation; this is the mark to check
-        p.hitSoundAt = theGame.GetEngineTimeAsSeconds() + 0.05;
+        p.hitSoundAt = WO_Now() + 0.05;
         p.hitSoundHeavy = action.GetHitReactionType() == EHRT_Heavy;
 
         if(npc.UsesVitality())
@@ -8012,7 +8041,7 @@ class r_CoopEnemies
         lastPuppetHit = hit;
 
         p.hp = MaxF(0.001, p.hp - hit.frac);
-        p.predictUntil = theGame.GetEngineTimeAsSeconds() + 0.6;
+        p.predictUntil = WO_Now() + 0.6;
     }
 
     // After this player's hit on a puppet was fully processed: the effects it applied (Igni's burning, Aard's
@@ -8081,7 +8110,7 @@ class r_CoopEnemies
         {
             return;
         }
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         // (one entry per monster and kind: those older than the limit go, or a long session piles them up)
         if(ownEffectKeys.Size() > 64)
         {
@@ -8229,6 +8258,27 @@ class r_CoopEnemies
         lastJournalSend = -999;
     }
 
+    // The list outlives a loaded save, so before it is sent every entry is put where the journal has it now, and one
+    // this game has not reached (any more) goes.
+    private function RecheckJournal()
+    {
+        var status, i : int;
+
+        for(i = journalTags.Size() - 1; i >= 0; i -= 1)
+        {
+            status = JournalStatusOf(journalTags[i]);
+            if(status > (int)JS_Inactive)
+            {
+                journalStatus[i] = status;
+            }
+            else
+            {
+                journalTags.Erase(i);
+                journalStatus.Erase(i);
+            }
+        }
+    }
+
     private function TrackingChanged() : bool
     {
         var manager : CWitcherJournalManager;
@@ -8264,6 +8314,7 @@ class r_CoopEnemies
         {
             return;
         }
+        RecheckJournal();
         journalTick += 1;
         text = "coop jr " + epoch + " " + journalTick + " " + CoopEncode(NameToString(sentTrackedQuest))
             + " " + CoopEncode(NameToString(sentHighlighted)) + " " + CoopEncode(currentScene) + " " + sceneSkipSeq
@@ -8564,6 +8615,10 @@ class r_CoopEnemies
         {
             return;   // a reward put into a chest belongs to that chest, which each world has its own of
         }
+        SettleRewards();
+        rewardMark += 1;
+        FactsSet("wo_reward_run", epoch);
+        FactsSet("wo_reward_mark", rewardMark);
         RememberOwnReward(rewardName);
         if(applyingReward)
         {
@@ -8591,6 +8646,54 @@ class r_CoopEnemies
         lastJournalSend = -999;   // with the next journal list, now rather than in a second
     }
 
+    // After a load: what was paid past the save's mark is gone from this game. It no longer counts as had, and the
+    // leader's rewards among it are owed again - the leader paid them once and will not send them as new.
+    private function SettleRewards()
+    {
+        var savedMark, i : int;
+
+        if(!rewardsUnsettled)
+        {
+            return;
+        }
+        rewardsUnsettled = false;
+        if(FactsQuerySum("wo_reward_run") == epoch)
+        {
+            savedMark = FactsQuerySum("wo_reward_mark");
+        }
+        for(i = gotRewards.Size() - 1; i >= 0; i -= 1)
+        {
+            if(gotRewardMarks[i] > savedMark)
+            {
+                gotRewards.Erase(i);
+                gotRewardAt.Erase(i);
+                gotRewardMarks.Erase(i);
+            }
+        }
+        for(i = leaderGave.Size() - 1; i >= 0; i -= 1)
+        {
+            if(leaderGaveMarks[i] > savedMark)
+            {
+                leaderGave.Erase(i);
+                leaderGaveAt.Erase(i);
+                leaderGaveMarks.Erase(i);
+            }
+        }
+        i = 0;
+        while(i < leaderPaid.Size())
+        {
+            if(leaderPaid[i].mark > savedMark)
+            {
+                leaderOwed.PushBack(leaderPaid[i]);
+                leaderPaid.Erase(i);
+            }
+            else
+            {
+                i += 1;
+            }
+        }
+    }
+
     // The leader's quest rewards, paid here too: the leader sends the reward's name and this game works out
     // what it is worth, so a member of another level gets the experience its own level earns. Only rewards
     // from after this member joined - replaying an hour of someone else's quests would pay it for a journey it
@@ -8598,9 +8701,8 @@ class r_CoopEnemies
     // same quest would otherwise come to.
     private function ApplyLeaderRewards(idx : int, count : int)
     {
-        var rewardName : name;
-        var mult : float;
-        var seq, leaderSeq, onItems, n, i : int;
+        var paid : r_CoopReward;
+        var leaderSeq, n, i : int;
 
         if(idx + 1 >= count)
         {
@@ -8614,45 +8716,68 @@ class r_CoopEnemies
             // just joined, or the leader restarted: what it paid before that is not this member's to earn
             rewardBaseEpoch = leaderEpoch;
             leaderRewardSeen = leaderSeq;
+            leaderPaid.Clear();
+            leaderOwed.Clear();
             return;
+        }
+        SettleRewards();
+        while(leaderOwed.Size() > 0)
+        {
+            paid = leaderOwed[0];
+            leaderOwed.Erase(0);
+            rewardsRepaid += 1;
+            PayLeaderReward(paid);
         }
         for(i = 0; i < n && idx + 3 < count; i += 1)
         {
-            seq = StringToInt(WO_Str(idx), 0);
-            rewardName = WO_NameAt(idx + 1);
-            mult = StringToFloat(WO_Str(idx + 2), 1.0);
-            onItems = StringToInt(WO_Str(idx + 3), 0);
+            paid = new r_CoopReward in this;
+            paid.seq = StringToInt(WO_Str(idx), 0);
+            paid.rewardName = WO_NameAt(idx + 1);
+            paid.mult = StringToFloat(WO_Str(idx + 2), 1.0);
+            paid.onItems = StringToInt(WO_Str(idx + 3), 0) == 1;
             idx += 4;
-            if(seq <= leaderRewardSeen || !IsNameValid(rewardName))
+            if(paid.seq <= leaderRewardSeen || !IsNameValid(paid.rewardName))
             {
                 continue;   // heard already; the list is sent again against a lost packet
             }
-            leaderRewardSeen = seq;
-            if(GaveRewardItself(rewardName))
-            {
-                rewardsOwn += 1;
-                continue;
-            }
-            // What the leader haggled the reward up (or down) to: its dialogue was not this player's, so
-            // without this a member is paid the plain sum for a quest its friend talked the price up on. The
-            // game's own handler takes the multiplier off again once it has paid.
-            if(mult != 1.0)
-            {
-                thePlayer.SetRewardMultiplier(rewardName, mult, onItems == 1);
-                rewardsHaggled += 1;
-            }
-            applyingReward = true;
-            theGame.GiveReward(rewardName, thePlayer);
-            applyingReward = false;
-            if(mult != 1.0)
-            {
-                // the game's handler only clears it when the reward paid crowns, and this one is ours to clear
-                thePlayer.RemoveRewardMultiplier(rewardName);
-            }
-            RememberLeaderReward(rewardName);
-            rewardsApplied += 1;
-            lastRewardApplied = rewardName;
+            leaderRewardSeen = paid.seq;
+            PayLeaderReward(paid);
         }
+    }
+
+    private function PayLeaderReward(paid : r_CoopReward)
+    {
+        leaderPaid.PushBack(paid);
+        if(leaderPaid.Size() > 64)
+        {
+            leaderPaid.Erase(0);
+        }
+        if(GaveRewardItself(paid.rewardName))
+        {
+            paid.mark = gotRewardMarks[gotRewards.FindFirst(paid.rewardName)];
+            rewardsOwn += 1;
+            return;
+        }
+        // What the leader haggled the reward up (or down) to: its dialogue was not this player's, so
+        // without this a member is paid the plain sum for a quest its friend talked the price up on. The
+        // game's own handler takes the multiplier off again once it has paid.
+        if(paid.mult != 1.0)
+        {
+            thePlayer.SetRewardMultiplier(paid.rewardName, paid.mult, paid.onItems);
+            rewardsHaggled += 1;
+        }
+        applyingReward = true;
+        theGame.GiveReward(paid.rewardName, thePlayer);
+        applyingReward = false;
+        if(paid.mult != 1.0)
+        {
+            // the game's handler only clears it when the reward paid crowns, and this one is ours to clear
+            thePlayer.RemoveRewardMultiplier(paid.rewardName);
+        }
+        paid.mark = rewardMark;
+        RememberLeaderReward(paid.rewardName);
+        rewardsApplied += 1;
+        lastRewardApplied = paid.rewardName;
     }
 
     private function RememberLeaderReward(rewardName : name)
@@ -8660,19 +8785,22 @@ class r_CoopEnemies
         var now : float;
         var i : int;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         i = leaderGave.FindFirst(rewardName);
         if(i >= 0)
         {
             leaderGaveAt[i] = now;
+            leaderGaveMarks[i] = rewardMark;
             return;
         }
         leaderGave.PushBack(rewardName);
         leaderGaveAt.PushBack(now);
+        leaderGaveMarks.PushBack(rewardMark);
         if(leaderGave.Size() > 32)
         {
             leaderGave.Erase(0);
             leaderGaveAt.Erase(0);
+            leaderGaveMarks.Erase(0);
         }
     }
 
@@ -8689,8 +8817,9 @@ class r_CoopEnemies
         {
             return false;
         }
+        SettleRewards();
         i = leaderGave.FindFirst(rewardName);
-        if(i < 0 || theGame.GetEngineTimeAsSeconds() - leaderGaveAt[i] >= SameStepWindow())
+        if(i < 0 || WO_Now() - leaderGaveAt[i] >= SameStepWindow())
         {
             return false;
         }
@@ -8706,19 +8835,22 @@ class r_CoopEnemies
         var now : float;
         var i : int;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         i = gotRewards.FindFirst(rewardName);
         if(i >= 0)
         {
             gotRewardAt[i] = now;
+            gotRewardMarks[i] = rewardMark;
             return;
         }
         gotRewards.PushBack(rewardName);
         gotRewardAt.PushBack(now);
+        gotRewardMarks.PushBack(rewardMark);
         if(gotRewards.Size() > 32)
         {
             gotRewards.Erase(0);
             gotRewardAt.Erase(0);
+            gotRewardMarks.Erase(0);
         }
     }
 
@@ -8737,7 +8869,7 @@ class r_CoopEnemies
         var i : int;
 
         i = gotRewards.FindFirst(rewardName);
-        return i >= 0 && theGame.GetEngineTimeAsSeconds() - gotRewardAt[i] < SameStepWindow();
+        return i >= 0 && WO_Now() - gotRewardAt[i] < SameStepWindow();
     }
 
     public function SetFactCorrectForTest(on : bool)
@@ -8753,11 +8885,14 @@ class r_CoopEnemies
 
     // ---------------------------------------------------------------- quest facts
 
-    // A save was loaded: fact changes count from here (the journal list works the same way).
+    // A save was loaded (or a region entered): fact changes count from here, and the rewards this game remembers are
+    // held against what the save has before they are used again.
     public function OnSessionStart()
     {
+        EnsureIds();
+        rewardsUnsettled = true;
         factsReady = WO_FactsBaseline();
-        nextFactsTry = theGame.GetEngineTimeAsSeconds() + 2;
+        nextFactsTry = WO_Now() + 2;
     }
 
     // the facts DB may not be readable yet when the player spawns
@@ -8795,6 +8930,12 @@ class r_CoopEnemies
         var i : int;
 
         i = factShareIds.FindFirst(id);
+        if(i >= 0 && value == 0)
+        {
+            factShareIds.Erase(i);
+            factShareVals.Erase(i);
+            return;
+        }
         if(i >= 0)
         {
             factShareVals[i] = value;
@@ -8831,8 +8972,8 @@ class r_CoopEnemies
         }
     }
 
-    // Forward only, like the journal: a fact goes up to the leader's sum, never down (a member that is
-    // further along keeps its own value). What this game's own play put into a fact is counted apart from what
+    // A fact goes up to the leader's sum, and comes down again only as far as this game's own play put it (a member
+    // that is further along keeps its own value). What this game's own play put into a fact is counted apart from what
     // was mirrored here, because the two add up: both players reaching the same quest step raised the same
     // fact, and a sum holding two games' worth is not what either game has done.
     private function OnFacts(sender : string, count : int)
@@ -8855,11 +8996,11 @@ class r_CoopEnemies
 
             current = FactsQuerySum(id);
             share = LeaderFactShare(id);
-            mine = current - share;
-            if(mine < 0)
+            if(share > current)
             {
-                mine = 0;   // the fact was cleared under us, or the share is from before a reload
+                share = current;   // the fact was cleared under us, or the share is from before a reload
             }
+            mine = current - share;
             want = sum;
             if(mine > want)
             {
@@ -8874,12 +9015,20 @@ class r_CoopEnemies
             }
             else if(want < current)
             {
-                // Both games did the same thing and the sum holds both: put it back to one game's worth.
+                // Both games did the same thing and the sum holds both, or the leader's fact went down again (many
+                // only hold for a moment of a quest): put it back to one game's worth, or to none.
                 // FactsSet is a remove and an add, so the fact's separate entries and their times go with it,
                 // which is why this is only reached when the sum is actually wrong.
                 if(!factCorrectOff)
                 {
-                    FactsSet(id, want);
+                    if(want == 0)
+                    {
+                        FactsRemove(id);
+                    }
+                    else
+                    {
+                        FactsSet(id, want);
+                    }
                     SetLeaderFactShare(id, want - mine);
                     factsCorrected += 1;
                     lastFactApplied = id;
@@ -8931,7 +9080,7 @@ class r_CoopEnemies
                 kind = 2;
             }
         }
-        sceneLineAt = theGame.GetEngineTimeAsSeconds();
+        sceneLineAt = WO_Now();
         sceneTick += 1;
         WO_Send("coop sc " + epoch + " " + sceneTick + " " + sceneSeq + " " + CoopEncode(currentScene)
             + " " + kind);
@@ -8956,7 +9105,7 @@ class r_CoopEnemies
             if(followEndedAt == 0 && currentScene != "" && followedScene != ""
                 && StrLower(currentScene) == StrLower(followedScene))
             {
-                followEndedAt = theGame.GetEngineTimeAsSeconds();
+                followEndedAt = WO_Now();
             }
             followPath = "";
             followInputs.Clear();
@@ -8973,7 +9122,7 @@ class r_CoopEnemies
         followEndedAt = 0;
         followSkips = 0;
         followInputs.Clear();
-        followSince = theGame.GetEngineTimeAsSeconds();
+        followSince = WO_Now();
         followNextAt = followSince + 0.3;
     }
 
@@ -9285,7 +9434,7 @@ class r_CoopEnemies
         }
 
         i = journalIndexTags.FindFirst(tag);
-        if(i < 0 && theGame.GetEngineTimeAsSeconds() - journalIndexBuiltAt > 5.0)
+        if(i < 0 && WO_Now() - journalIndexBuiltAt > 5.0)
         {
             BuildJournalIndex();
             i = journalIndexTags.FindFirst(tag);
@@ -9366,7 +9515,7 @@ class r_CoopEnemies
                 }
             }
         }
-        journalIndexBuiltAt = theGame.GetEngineTimeAsSeconds();
+        journalIndexBuiltAt = WO_Now();
     }
 
     // inactive -> active -> succeeded/failed; never back, never from one outcome to the other

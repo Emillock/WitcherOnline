@@ -585,7 +585,7 @@ statemachine class r_RemotePlayer
     private function playAnimNow(request : r_AnimRequest)
     {
         var now : float;
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         
         if(lastAnim != request.anim && request.type == 'emote' && request.loop)
         {
@@ -646,10 +646,10 @@ statemachine class r_RemotePlayer
 
     private function updateAnimState()
     {
-        var now : float = theGame.GetEngineTimeAsSeconds();
+        var now : float = WO_Now();
         var req : r_AnimRequest;
 
-        if (isAnimPlaying && theGame.GetEngineTimeAsSeconds() >= currentAnimEndTime)
+        if (isAnimPlaying && WO_Now() >= currentAnimEndTime)
         {
             if (currentType == 'emote' && currentEmoteLoops && animQueue.Size() == 0)
             {
@@ -1154,7 +1154,7 @@ statemachine class r_RemotePlayer
         lastEmote = -1;
         prevEmote = -1;
 
-        lastIdleAnim = theGame.GetEngineTimeAsSeconds();
+        lastIdleAnim = WO_Now();
     }
 
     public function Init()
@@ -1275,7 +1275,7 @@ statemachine class r_RemotePlayer
     {
         var tag : string;
         var statusTag : string; 
-        var now : float = theGame.GetEngineTimeAsSeconds();
+        var now : float = WO_Now();
         var oneliner     : MP_SU_OnelinerEntity;
         var chatOneliner     : MP_SU_OnelinerEntity;
 
@@ -1575,7 +1575,7 @@ statemachine class r_RemotePlayer
 
     private function prune()
     {
-        if((theGame.GetEngineTimeAsSeconds() - lastUpdate) > 5)
+        if((WO_Now() - lastUpdate) > 5)
         {
             theGame.r_getMultiplayerClient().disconnect(id);
             theGame.r_getMultiplayerClient().disconnectGlobal(id);
@@ -1584,7 +1584,7 @@ statemachine class r_RemotePlayer
 
     private function scheduleChillOutNPCCleanup()
     {
-        chillOutNPCCleanupAt = theGame.GetEngineTimeAsSeconds() + 0.75;
+        chillOutNPCCleanupAt = WO_Now() + 0.75;
     }
 
     private function updateChillOutNPCCleanup()
@@ -1602,7 +1602,7 @@ statemachine class r_RemotePlayer
             return;
         }
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
 
         if(chillOutNPCCleanupAt < 0)
         {
@@ -1693,7 +1693,7 @@ statemachine class r_RemotePlayer
     private function updateChillOut()
     {
         var chillDur : float;
-        var now : float = theGame.GetEngineTimeAsSeconds();
+        var now : float = WO_Now();
 
         if ((now - theGame.r_getMultiplayerClient().getSpawnTime()) < 2) return;
 
@@ -1751,7 +1751,7 @@ statemachine class r_RemotePlayer
     {
         var chatOneliner     : MP_SU_OnelinerEntity;
 
-        if((theGame.GetEngineTimeAsSeconds() - theGame.r_getMultiplayerClient().getSpawnTime()) < 2)
+        if((WO_Now() - theGame.r_getMultiplayerClient().getSpawnTime()) < 2)
         {
             return;
         }
@@ -1777,12 +1777,12 @@ statemachine class r_RemotePlayer
             updateStatus(lastChat);
             chatOneliner.visible = true;
             prevChatTime = lastChatTime;
-            chatShownAt = theGame.GetEngineTimeAsSeconds();
+            chatShownAt = WO_Now();
         }
 
         if (chatOneliner && chatOneliner.visible && chatShownAt >= 0.0f)
         {
-            if ((theGame.GetEngineTimeAsSeconds() - chatShownAt) > 12.0f)
+            if ((WO_Now() - chatShownAt) > 12.0f)
             {
                 chatOneliner.visible = false;
                 chatShownAt = -1.0f;
@@ -1795,7 +1795,7 @@ statemachine class r_RemotePlayer
         var status : string;
         var chatOneliner     : MP_SU_OnelinerEntity;
 
-        if((theGame.GetEngineTimeAsSeconds() - theGame.r_getMultiplayerClient().getSpawnTime()) < 2)
+        if((WO_Now() - theGame.r_getMultiplayerClient().getSpawnTime()) < 2)
         {
             return;
         }  
@@ -1869,7 +1869,7 @@ statemachine class r_RemotePlayer
     {
         var propEmote : bool;
 
-        if((theGame.GetEngineTimeAsSeconds() - theGame.r_getMultiplayerClient().getSpawnTime()) < 2)
+        if((WO_Now() - theGame.r_getMultiplayerClient().getSpawnTime()) < 2)
         {
             return;
         }
@@ -3142,7 +3142,7 @@ statemachine class r_RemotePlayer
         {
             ShowQuenShield(QuenShieldEffect(LocalQuenLevel()), LocalQuenDuration());
         }
-        else if(IsNameValid(quenShield) && theGame.GetEngineTimeAsSeconds() > quenShieldUntil)
+        else if(IsNameValid(quenShield) && WO_Now() > quenShieldUntil)
         {
             StopQuenShield();
         }
@@ -3226,7 +3226,7 @@ statemachine class r_RemotePlayer
             return false;
         }
         quenShield = effect;
-        quenShieldUntil = theGame.GetEngineTimeAsSeconds() + duration;
+        quenShieldUntil = WO_Now() + duration;
         if(!ghost.IsEffectActive(effect))
         {
             return false;
@@ -3280,7 +3280,7 @@ statemachine class r_RemotePlayer
         {
             duration = 10;
         }
-        yrdenRunesUntil = theGame.GetEngineTimeAsSeconds() + duration;
+        yrdenRunesUntil = WO_Now() + duration;
         center = yrden.GetWorldPosition();
         for(i = 0; i < yrden.runeTemplates.Size(); i += 1)
         {
@@ -3352,7 +3352,7 @@ statemachine class r_RemotePlayer
         var castType : ESignType;
 
 
-        if(signVisualAt > 0 && theGame.GetEngineTimeAsSeconds() >= signVisualAt)
+        if(signVisualAt > 0 && WO_Now() >= signVisualAt)
         {
             signVisualAt = 0;
             PlaySignVisual(signVisualType);
@@ -3373,7 +3373,7 @@ statemachine class r_RemotePlayer
             prevQuenBurstSeq = quenBurstSeq;
             prevQuenImpulseSeq = quenImpulseSeq;
         }
-        if(yrdenRunes.Size() > 0 && theGame.GetEngineTimeAsSeconds() > yrdenRunesUntil)
+        if(yrdenRunes.Size() > 0 && WO_Now() > yrdenRunesUntil)
         {
             ClearYrdenRunes();
         }
@@ -3405,7 +3405,7 @@ statemachine class r_RemotePlayer
             initSmooth = true;
         }
 
-        if((theGame.GetEngineTimeAsSeconds() - theGame.r_getMultiplayerClient().getSpawnTime()) < 2)
+        if((WO_Now() - theGame.r_getMultiplayerClient().getSpawnTime()) < 2)
         {
             return;
         }
@@ -3420,7 +3420,7 @@ statemachine class r_RemotePlayer
         {
             theGame.r_getMultiplayerClient().getCoopEnemies().LogNote("SGX", username + " chillout " + lastChillOut
                 + " " + NameToString(chillOutAnim));
-            lastIdleAnim = theGame.GetEngineTimeAsSeconds();
+            lastIdleAnim = WO_Now();
             return;
         }
 
@@ -3430,7 +3430,7 @@ statemachine class r_RemotePlayer
 
         if(currentType == 'emote')
         {
-            lastIdleAnim = theGame.GetEngineTimeAsSeconds();
+            lastIdleAnim = WO_Now();
         }
         
         // default anims
@@ -3489,7 +3489,7 @@ statemachine class r_RemotePlayer
         }
 
         // idle anims
-        if(((theGame.GetEngineTimeAsSeconds() - lastIdleAnim) > 13) && lastIdle && !inCombat && !lastLadder && !isMounted && !isFalling && !isSailing && !aimingCrossbow && !bombActive && !holdingTorch && isAlive && currentState != 'AimThrow' && curState == 'Idle' && !isJumping && !swirling && !rend && !channeling)
+        if(((WO_Now() - lastIdleAnim) > 13) && lastIdle && !inCombat && !lastLadder && !isMounted && !isFalling && !isSailing && !aimingCrossbow && !bombActive && !holdingTorch && isAlive && currentState != 'AimThrow' && curState == 'Idle' && !isJumping && !swirling && !rend && !channeling)
         {
             if(heldItem == "silver" || heldItem == "steel")
             {
@@ -3555,7 +3555,7 @@ statemachine class r_RemotePlayer
 
             lastIdleRand = rand;
             smoothDelayedNext = true;
-            lastIdleAnim = theGame.GetEngineTimeAsSeconds();
+            lastIdleAnim = WO_Now();
         }
 
         if(speed != 0)
@@ -3572,7 +3572,7 @@ statemachine class r_RemotePlayer
                 {
                     if(!lastIdle)
                     {
-                        lastIdleAnim = theGame.GetEngineTimeAsSeconds();
+                        lastIdleAnim = WO_Now();
                         lastIdle = true;
                     }
 
@@ -3965,7 +3965,7 @@ statemachine class r_RemotePlayer
                 {
                     if(!lastIdle)
                     {
-                        lastIdleAnim = theGame.GetEngineTimeAsSeconds();
+                        lastIdleAnim = WO_Now();
                         lastIdle = true;
                     }
 
@@ -4511,7 +4511,7 @@ statemachine class r_RemotePlayer
         {
             if ((lastVerticalMoveDir == 'up' || lastVerticalMoveDir == 'down'))
             {
-                if (lastVerticalMoveDir != lastFiredDir || theGame.GetEngineTimeAsSeconds() >= lastLadderTick)
+                if (lastVerticalMoveDir != lastFiredDir || WO_Now() >= lastLadderTick)
                 {
                     if (lastVerticalMoveDir == 'up')
                     {
@@ -4538,7 +4538,7 @@ statemachine class r_RemotePlayer
 
                     lastLeftLadder = !lastLeftLadder;
                     lastFiredDir = lastVerticalMoveDir;
-                    lastLadderTick = theGame.GetEngineTimeAsSeconds() + 0.43;
+                    lastLadderTick = WO_Now() + 0.43;
                 }
             }
             else
@@ -4684,7 +4684,7 @@ statemachine class r_RemotePlayer
         {
             if(isClimbing)
             {
-                prevClimbTime = theGame.GetEngineTimeAsSeconds();
+                prevClimbTime = WO_Now();
                 smoothNext = true;
                 isClimbing = false;
             }
@@ -4707,7 +4707,7 @@ statemachine class r_RemotePlayer
         // woman complete
         if(isFalling && !lastDiving && (curState != 'Swim' && curState != 'Climb'))
         {
-            if(!isJumping && (theGame.GetEngineTimeAsSeconds() - prevJumpTime) > 2.2 && (theGame.GetEngineTimeAsSeconds() - prevClimbTime) > 0.5)
+            if(!isJumping && (WO_Now() - prevJumpTime) > 2.2 && (WO_Now() - prevClimbTime) > 0.5)
             {
                 if(cpcPlayerType != ENR_PlayerGeralt && cpcPlayerType != ENR_PlayerWitcher && cpcPlayerType != ENR_PlayerUnknown)
                 {
@@ -5919,7 +5919,7 @@ statemachine class r_RemotePlayer
             if(castType != ST_None)
             {
                 signVisualType = castType;
-                signVisualAt = theGame.GetEngineTimeAsSeconds() + 0.4;
+                signVisualAt = WO_Now() + 0.4;
                 PlaySignHand(castType);
             }
             theGame.r_getMultiplayerClient().getCoopEnemies().LogNote("SGQ", username + " sign " + (int)castType
@@ -6404,7 +6404,7 @@ statemachine class r_RemotePlayer
         // sent, and one centimetre was enough to keep a walk direction classified below - which is why a paused
         // player was seen striding on the spot. Whether anything ARRIVES is no test: the server echoes the last
         // position several times a second even when its game is sending nothing.
-        if(theGame.GetEngineTimeAsSeconds() - lastTargAt > 0.35)
+        if(WO_Now() - lastTargAt > 0.35)
         {
             // two centimetres in a third of a second: slower than anything a player can walk, and a paused game
             // moves not at all. In three dimensions, so climbing a ladder counts as moving.
@@ -6418,7 +6418,7 @@ statemachine class r_RemotePlayer
                 moveFromPos = lastTargPos;   // where its game said it stood a window ago
             }
             lastTargPos = targpos;
-            lastTargAt = theGame.GetEngineTimeAsSeconds();
+            lastTargAt = WO_Now();
         }
 
         // Which way this player is travelling, read off the positions its own game sends rather than off how
@@ -6503,9 +6503,9 @@ statemachine class r_RemotePlayer
         {
             if(offPlaceSince == 0)
             {
-                offPlaceSince = theGame.GetEngineTimeAsSeconds();
+                offPlaceSince = WO_Now();
             }
-            else if(theGame.GetEngineTimeAsSeconds() - offPlaceSince > 1.0)
+            else if(WO_Now() - offPlaceSince > 1.0)
             {
                 offPlaceSince = 0;
                 putBacks += 1;
@@ -6543,7 +6543,7 @@ statemachine class r_RemotePlayer
         var now, dt, step, rate, gap : float;
         var jumped, gapRide : bool;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         // Whichever body stands for this player here, since each of them is slid towards the position its game
         // sends - the boat and the polymorph by moveBoat and moveMorph, which still do it the old way and
         // which nothing in the harness can exercise (a boat's gear is changed by the engine from input, with
@@ -6751,7 +6751,7 @@ statemachine class r_RemotePlayer
     // whether this player's own game put it somewhere else, that far and that recently
     public function toldJumped(metres : float, within : float) : bool
     {
-        return toldJumpFar >= metres && theGame.GetEngineTimeAsSeconds() - toldJumpAt <= within;
+        return toldJumpFar >= metres && WO_Now() - toldJumpAt <= within;
     }
 
     // ...and whether the last of those was only the travel a silence hid, which is ridden out rather than
@@ -6791,7 +6791,7 @@ statemachine class r_RemotePlayer
         var own, steady, raw, u, ahead, trip, want, dt, pace : float;
         var now : float;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
 
         if(leadAt == now)
         {
@@ -7159,7 +7159,7 @@ state WO_UpdateCPC in r_RemotePlayer
             return;
         }
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
 
         if(lastHorseMountRequestAt > now)
         {
@@ -7509,7 +7509,7 @@ state WO_UpdateCPC in r_RemotePlayer
         var ticket : SMovementAdjustmentRequestTicket; 
         var targpos : Vector;
         var velo : float;
-        var now : float = theGame.GetEngineTimeAsSeconds();
+        var now : float = WO_Now();
         var ghostPos : Vector;
         
         if(!parent.morph || !parent.ghost)
@@ -7682,14 +7682,14 @@ state WO_UpdateCPC in r_RemotePlayer
             else
             {
                 // its horse stays in sight where it was left, as in its owner's game (heard within 5 s)
-                parked = parent.parkedHorse && theGame.GetEngineTimeAsSeconds() - parent.parkedAt < 5.0;
+                parked = parent.parkedHorse && WO_Now() - parent.parkedAt < 5.0;
                 if(parent.lastMounted && parent.horse)
                 {
                     // dismount (the horse stays a second for where it was left to arrive)
                     dismountHorse();
                     parent.lastMounted = false;
-                    parent.lastIdleAnim = theGame.GetEngineTimeAsSeconds();
-                    parent.dismountedAt = theGame.GetEngineTimeAsSeconds();
+                    parent.lastIdleAnim = WO_Now();
+                    parent.dismountedAt = WO_Now();
                 }
                 else if(parked)
                 {
@@ -7699,7 +7699,7 @@ state WO_UpdateCPC in r_RemotePlayer
                     }
                     parkHorse();
                 }
-                else if(parent.horse && theGame.GetEngineTimeAsSeconds() - parent.dismountedAt < 1.0)
+                else if(parent.horse && WO_Now() - parent.dismountedAt < 1.0)
                 {
                     // (just dismounted, where it was left not heard yet)
                 }

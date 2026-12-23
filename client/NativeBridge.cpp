@@ -12,6 +12,7 @@
 #include <fstream>
 #include <list>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <cstdio>
@@ -450,15 +451,25 @@ namespace wo_native
 	static std::unordered_map<std::string, int> g_factsBaseline;
 	static bool g_factsBaselineValid = false;
 	static size_t g_factsPage = 0;
+	// facts listed as changed since the baseline: one that goes back to its old sum is still listed, or a member
+	// that took the change would keep it
+	static std::set<std::string> g_factsListed;
 
 	// session start (a save loaded): changes are counted from here
 	static void WO_FactsBaseline(void *, void *frame, void *result)
 	{
 		g_factsBaseline.clear();
+		g_factsListed.clear();
 		g_factsBaselineValid = ReadAllFacts(g_factsBaseline);
 		g_factsPage = 0;
 		DebugLog("facts: baseline " + std::string(g_factsBaselineValid ? "of " + std::to_string(g_factsBaseline.size()) + " facts" : "failed (" + g_factsError + ")"));
 		WNB_ReturnBool(frame, result, g_factsBaselineValid);
+	}
+
+	// the mod's own marks in the save (coopEnemies.ws, SettleRewards) are nobody else's business
+	static bool IsOwnMark(const std::string &id)
+	{
+		return id.rfind("wo_reward_", 0) == 0;
 	}
 
 	// "page pages count {id sum}" for facts whose sum changed since the baseline, one page per call in turn
@@ -473,19 +484,23 @@ namespace wo_native
 			return;
 		}
 
-		std::vector<std::pair<std::string, int>> changes;
 		for (const auto &fact : current)
 		{
 			const auto before = g_factsBaseline.find(fact.first);
-			if (before == g_factsBaseline.end() ? fact.second != 0 : before->second != fact.second)
-				changes.emplace_back(fact.first, fact.second);
+			if ((before == g_factsBaseline.end() ? fact.second != 0 : before->second != fact.second) && !IsOwnMark(fact.first))
+				g_factsListed.insert(fact.first);
 		}
 		for (const auto &fact : g_factsBaseline)
 		{
-			if (current.find(fact.first) == current.end())
-				changes.emplace_back(fact.first, 0);
+			if (current.find(fact.first) == current.end() && !IsOwnMark(fact.first))
+				g_factsListed.insert(fact.first);
 		}
-		std::sort(changes.begin(), changes.end());
+		std::vector<std::pair<std::string, int>> changes;
+		for (const std::string &id : g_factsListed)
+		{
+			const auto now = current.find(id);
+			changes.emplace_back(id, now == current.end() ? 0 : now->second);
+		}
 
 		const size_t pages = changes.empty() ? 1 : (changes.size() + pageSize - 1) / pageSize;
 		const size_t page = g_factsPage++ % pages;

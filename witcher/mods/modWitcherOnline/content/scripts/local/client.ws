@@ -204,6 +204,10 @@ statemachine class r_MultiplayerClient
     // the last gwentGameLoop call with the duel board up (GetLocalTimeAsMilliseconds)
     private var gwentLoopMs : int;
 
+    // WO_Now: what is added to the engine's clock, and the latest time given out
+    private var clockOffset : float;
+    private var clockSeen : float;
+
     // party
     private var inParty : bool;
     private var joinedParty : string;
@@ -389,7 +393,7 @@ statemachine class r_MultiplayerClient
             return;
         }
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
 
         if(now < lastCompanionUpdateAt)
         {
@@ -531,7 +535,7 @@ statemachine class r_MultiplayerClient
         var now : float;
         var allPlayersInRange : bool;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
 
         if(inParty)
         {
@@ -742,7 +746,7 @@ statemachine class r_MultiplayerClient
         lastSelectedDialogCount = lastSelectedDialogCount + 1;
         lastSelectedDialogChoiceSetId = currentDialogChoiceSetId;
         lastSelectedDialogValid = true;
-        lastSelectedDialogAt = theGame.GetEngineTimeAsSeconds();
+        lastSelectedDialogAt = WO_Now();
 
         lastSelectedDialogChoices.Clear();
 
@@ -863,7 +867,7 @@ statemachine class r_MultiplayerClient
             return;
         }
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
 
         remotePlayer = mpghosts_getPlayer(joinedParty);
         globalPlayer = getGlobalPlayerByUsername(joinedParty);
@@ -908,7 +912,7 @@ statemachine class r_MultiplayerClient
             theGame.SetGameTime( newTime, true );
         }
 
-        if(theGame.GetEngineTimeAsSeconds() >= nextWeatherSyncAt)
+        if(WO_Now() >= nextWeatherSyncAt)
         {
             if(remotePlayer.weather != '' && remotePlayer.weather != 'none')
             {
@@ -916,7 +920,7 @@ statemachine class r_MultiplayerClient
                 {
                     RequestWeatherChangeTo(remotePlayer.weather, 3, false);
 
-                    nextWeatherSyncAt = theGame.GetEngineTimeAsSeconds() + 6;
+                    nextWeatherSyncAt = WO_Now() + 6;
                 }
             }
         }
@@ -1050,7 +1054,7 @@ statemachine class r_MultiplayerClient
             return;
         }
 
-        if(theGame.GetEngineTimeAsSeconds() < pendingSyncedDialogAcceptAt)
+        if(WO_Now() < pendingSyncedDialogAcceptAt)
         {
             return;
         }
@@ -1134,7 +1138,7 @@ statemachine class r_MultiplayerClient
         pendingSyncedDialogChoice = true;
         pendingSyncedDialogIndex = index;
         pendingSyncedDialogCount = remotePlayer.lastDialogCount;
-        pendingSyncedDialogAcceptAt = theGame.GetEngineTimeAsSeconds() + 1.0;
+        pendingSyncedDialogAcceptAt = WO_Now() + 1.0;
     }
 
     private function applyRemoteDialogChoice(remotePlayer : r_RemotePlayer)
@@ -1191,9 +1195,9 @@ statemachine class r_MultiplayerClient
             if(remoteChoiceWaitCount != remotePlayer.lastDialogCount)
             {
                 remoteChoiceWaitCount = remotePlayer.lastDialogCount;
-                remoteChoiceWaitSince = theGame.GetEngineTimeAsSeconds();
+                remoteChoiceWaitSince = WO_Now();
             }
-            if(theGame.GetEngineTimeAsSeconds() - remoteChoiceWaitSince < 20.0)
+            if(WO_Now() - remoteChoiceWaitSince < 20.0)
             {
                 dialogSyncTrace = "waiting";
                 return;
@@ -1495,7 +1499,7 @@ statemachine class r_MultiplayerClient
         inParty = true;
         joinedParty = finalTarget;
 
-        joinedPartyAt = theGame.GetEngineTimeAsSeconds();
+        joinedPartyAt = WO_Now();
         partyTargetMissingSince = -1;
         partyTargetWasMissing = false;
         nextPartyFollowTeleportAt = -999;
@@ -1531,7 +1535,7 @@ statemachine class r_MultiplayerClient
         var missingFor : float;
         var maxMissingTime : float;
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
 
         maxMissingTime = 90.0;
 
@@ -1562,7 +1566,7 @@ statemachine class r_MultiplayerClient
         partyTargetWasMissing = false;
         partyTargetMissingSince = -1;
 
-        partyTargetLastSeenAt = theGame.GetEngineTimeAsSeconds();
+        partyTargetLastSeenAt = WO_Now();
         partyTargetLastKnownArea = globalPlayer.area;
         partyTargetLastKnownPos = globalPlayer.pos;
     }
@@ -1657,12 +1661,12 @@ statemachine class r_MultiplayerClient
     {
         var i : int;
 
-        if(resetGwentFlagPending && (theGame.GetEngineTimeAsSeconds() >= resetGwentFlagAt))
+        if(resetGwentFlagPending && (WO_Now() >= resetGwentFlagAt))
         {
             clearGwentRequestState();
         }
 
-        if((theGame.GetEngineTimeAsSeconds() - gwentLastCompleted) < 3)
+        if((WO_Now() - gwentLastCompleted) < 3)
         {
             return;
         }
@@ -1716,7 +1720,7 @@ statemachine class r_MultiplayerClient
                         showGwentProtocolMismatch(players[i]);
 
                         outgoingGwentRequest = E_Ack;
-                        gwentLastCompleted = theGame.GetEngineTimeAsSeconds();
+                        gwentLastCompleted = WO_Now();
                         resetGwentFlagPending = true;
                         resetGwentFlagAt = gwentLastCompleted + 3.0;
                         return;
@@ -1726,7 +1730,7 @@ statemachine class r_MultiplayerClient
                     startGwentGame(gwentOpponent, requestedGwentGameType, outgoingGwentBet, outgoingGwentSeed, true);
 
                     outgoingGwentRequest = E_Ack;
-                    gwentLastCompleted = theGame.GetEngineTimeAsSeconds();
+                    gwentLastCompleted = WO_Now();
                     resetGwentFlagPending = true;
                     resetGwentFlagAt = gwentLastCompleted + 3.0;
                     return;
@@ -1744,7 +1748,7 @@ statemachine class r_MultiplayerClient
                     }
 
                     outgoingGwentRequest = E_Ack;
-                    gwentLastCompleted = theGame.GetEngineTimeAsSeconds();
+                    gwentLastCompleted = WO_Now();
                     resetGwentFlagPending = true;
                     resetGwentFlagAt = gwentLastCompleted + 3.0;
                     return;
@@ -2030,11 +2034,11 @@ statemachine class r_MultiplayerClient
     // report) after this menu closed; then expireGwentWindow clears it.
     private function finishGwentGame()
     {
-        gwentWindowClearAt = theGame.GetEngineTimeAsSeconds() + WO_GwentWindowLingerSeconds();
+        gwentWindowClearAt = WO_Now() + WO_GwentWindowLingerSeconds();
         clearGwentRequestState();
         inGwentGame = false;
         gwentOpponent = NULL;
-        gwentLastCompleted = theGame.GetEngineTimeAsSeconds();
+        gwentLastCompleted = WO_Now();
         activeGwentBet = 0;
         activeGwentSeed = 0;
         theGame.GetGwintManager().ClearMultiplayerState();
@@ -2052,7 +2056,7 @@ statemachine class r_MultiplayerClient
     // Called every tick: clears the last duel's window once its linger time is over (not during a duel).
     public function expireGwentWindow()
     {
-        if(!inGwentGame && gwentWindowClearAt >= 0 && theGame.GetEngineTimeAsSeconds() >= gwentWindowClearAt)
+        if(!inGwentGame && gwentWindowClearAt >= 0 && WO_Now() >= gwentWindowClearAt)
         {
             clearGwentWindow();
         }
@@ -2256,7 +2260,7 @@ statemachine class r_MultiplayerClient
         var stamp : int;
         var raw : int;
 
-        stamp = (int)(theGame.GetEngineTimeAsSeconds() * 1000.0);
+        stamp = (int)(WO_Now() * 1000.0);
         if(stamp < 0)
         {
             stamp = -stamp;
@@ -2393,13 +2397,13 @@ statemachine class r_MultiplayerClient
     {
         var i : int;
 
-        if(resetFlagPending && (theGame.GetEngineTimeAsSeconds() >= resetFlagAt))
+        if(resetFlagPending && (WO_Now() >= resetFlagAt))
         {
             outgoingTradeFlag = -1;
             resetFlagPending = false;
         }
 
-        if(tradeInProgress || ((theGame.GetEngineTimeAsSeconds() - tradeLastCompleted) < 3))
+        if(tradeInProgress || ((WO_Now() - tradeLastCompleted) < 3))
         {
             return;
         }
@@ -2439,7 +2443,7 @@ statemachine class r_MultiplayerClient
                     GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114223));
                     
                     outgoingTradeFlag = -4;
-                    tradeLastCompleted = theGame.GetEngineTimeAsSeconds();
+                    tradeLastCompleted = WO_Now();
                     resetFlagPending = true;
                     resetFlagAt = tradeLastCompleted + 3.0;
                     return;
@@ -2451,7 +2455,7 @@ statemachine class r_MultiplayerClient
                     mpghosts_playSound('gui_enchanting_runeword_remove');
                     
                     outgoingTradeFlag = -4;
-                    tradeLastCompleted = theGame.GetEngineTimeAsSeconds();
+                    tradeLastCompleted = WO_Now();
                     resetFlagPending = true;
                     resetFlagAt = tradeLastCompleted + 3.0;
                     return;
@@ -2979,6 +2983,29 @@ statemachine class r_MultiplayerClient
         return true;
     }
 
+    public function Now() : float
+    {
+        var now : float;
+
+        now = theGame.GetEngineTimeAsSeconds() + clockOffset;
+        if(now < clockSeen)
+        {
+            clockOffset += clockSeen - now;
+            now = clockSeen;
+        }
+        clockSeen = now;
+        return now;
+    }
+
+    // a player spawned, so a save may have been loaded: carry on from the last time seen, also if the save is newer
+    public function KeepClock()
+    {
+        if(clockSeen > 0)
+        {
+            clockOffset = clockSeen - theGame.GetEngineTimeAsSeconds();
+        }
+    }
+
     public function Init()
     {
         wo_nativePresence = "";
@@ -3392,7 +3419,7 @@ statemachine class r_MultiplayerClient
             if(duration > restartLead)
             {
                 localEmoteRestartAt =
-                    theGame.GetEngineTimeAsSeconds()
+                    WO_Now()
                     + duration
                     - restartLead;
             }
@@ -3411,14 +3438,14 @@ statemachine class r_MultiplayerClient
 
     public function setEmoteEnd()
     {
-        emoteCancelledTime = theGame.GetEngineTimeAsSeconds() + getLocalEmoteDuration();
+        emoteCancelledTime = WO_Now() + getLocalEmoteDuration();
     }
 
     public function isEmoting() : bool
     {
         var now : float;
         var dur : float;
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         dur = getLocalEmoteDuration();
 
         if(localEmoteAnim == '')
@@ -3454,7 +3481,7 @@ statemachine class r_MultiplayerClient
 
     function emoteCancelledRecently() : bool 
     {
-        return theGame.GetEngineTimeAsSeconds() - emoteCancelledTime < 0.5;
+        return WO_Now() - emoteCancelledTime < 0.5;
     }
 
     public function updateLocalEmoteLoop()
@@ -3470,7 +3497,7 @@ statemachine class r_MultiplayerClient
 
         if(!localEmoteLoop && localEmoteAnim != '')
         {
-            if(theGame.GetEngineTimeAsSeconds() >= emoteCancelledTime)
+            if(WO_Now() >= emoteCancelledTime)
             {
                 clearLocalEmoteState();
                 setEmote(-2);
@@ -3492,12 +3519,12 @@ statemachine class r_MultiplayerClient
             mpghosts_playerEmote('');
             unmountItems(thePlayer);
 
-            emoteCancelledTime = theGame.GetEngineTimeAsSeconds();
+            emoteCancelledTime = WO_Now();
 
             return;
         }
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         duration = getLocalEmoteDuration();
         restartLead = 0.08f;
 
@@ -3745,7 +3772,7 @@ statemachine class r_MultiplayerClient
             prevChatTime = lastChatTime;
         }
 
-        if((theGame.GetEngineTimeAsSeconds() - lastChatTime) > 12)
+        if((WO_Now() - lastChatTime) > 12)
         {
             if(chatOneliner && chatOneliner.visible)
             {
@@ -4265,7 +4292,7 @@ statemachine class r_MultiplayerClient
 
         ensurePlayerHashMaps();
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
 
         for(i = globalPlayers.Size() - 1; i >= 0; i -= 1)
         {
@@ -4390,7 +4417,7 @@ statemachine class r_MultiplayerClient
 
         ensurePlayerHashMaps();
         id = NameToString(idName);
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
 
         position.X = x;
         position.Y = y;
@@ -4467,7 +4494,7 @@ statemachine class r_MultiplayerClient
 
         id = NameToString(idName);
         playerUsername = id;
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
         createdLocal = false;
 
         position.X = x;
@@ -4754,7 +4781,7 @@ statemachine class r_MultiplayerClient
             return;
         }
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
 
         gp = hm_getRemotePlayer(globalPlayersByServerId, serverPlayerId);
 
@@ -4817,7 +4844,7 @@ statemachine class r_MultiplayerClient
             return;
         }
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
 
         gp = hm_getRemotePlayer(globalPlayersByServerId, serverPlayerId);
 
@@ -4872,7 +4899,7 @@ statemachine class r_MultiplayerClient
             return;
         }
 
-        now = theGame.GetEngineTimeAsSeconds();
+        now = WO_Now();
 
         if(joinedParty == "none")
         {
@@ -7539,7 +7566,7 @@ function mpghosts_emote(num : int)
     }
 
     theGame.r_getMultiplayerClient().setEmote(num);
-    theGame.r_getMultiplayerClient().setLastEmoteTime(theGame.GetEngineTimeAsSeconds());
+    theGame.r_getMultiplayerClient().setLastEmoteTime(WO_Now());
     theGame.r_getMultiplayerClient().setLocalEmoteState(anim, force, loop);
 
     if(!loop)
@@ -7561,7 +7588,7 @@ function mpghosts_chat(msg : string)
     }
 
     theGame.r_getMultiplayerClient().setChat(msg);
-    theGame.r_getMultiplayerClient().setLastChatTime(theGame.GetEngineTimeAsSeconds());
+    theGame.r_getMultiplayerClient().setLastChatTime(WO_Now());
 }
 
 exec function chat(msg : string) 
