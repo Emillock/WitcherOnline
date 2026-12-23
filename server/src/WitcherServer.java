@@ -50,6 +50,10 @@ public class WitcherServer
     private static volatile long lastBroadcastTickNanos = 0L;
 
     private static final long PLAYER_TIMEOUT_NANOS = 5_000_000_000L;
+    // A player whose address stays but whose port changes has moved once the old port has been silent this long...
+    private static final long ENDPOINT_MOVE_NANOS = 3_000_000_000L;
+    // ...and is someone else with the same name (everyone behind a relay has its address) if it is not, for this long.
+    private static final long RIVAL_NANOS = 5_000_000_000L;
     private static final long USERNAME_HOLD_NANOS = 60_000_000_000L;
     private static final long BROADCAST_HEARTBEAT_NANOS = 60_000_000_000L;
     private static final int MAX_COOP_CHANNELS = 16;  // en, hit, hurt, jr, fx, hz (a horse where it was left), pt (bombs and shots), np (the people of this world), lt (what a kill dropped), sc (the scene a player is in), jn (the journal, paged out), dm (how a monster came apart) - room for four more
@@ -615,10 +619,28 @@ public class WitcherServer
                 {
                     // normal packet from same endpoint
                 }
+                else if (sameIp && (now - current.lastSeen) < ENDPOINT_MOVE_NANOS)
+                {
+                    if (current.rivalSince == 0 || (now - current.rivalSeen) > ENDPOINT_MOVE_NANOS)
+                    {
+                        current.rivalSince = now;
+                    }
+                    current.rivalSeen = now;
+
+                    if ((now - current.rivalSince) >= RIVAL_NANOS)
+                    {
+                        current.rivalSince = 0;   // told; the next one to ask is judged on its own
+                        dbg("Rejected a second %s from %s: %s is still playing under that name\n",
+                                username, sender, current.endpoint);
+                        safeSend(socket, sender, "ERROR\tUSERNAME_TAKEN");
+                    }
+                    return;
+                }
                 else if (sameIp)
                 {
                     ClientEndpoint old = current.endpoint;
                     current.endpoint = sender;
+                    current.rivalSince = 0;
                     dbg("Updated endpoint for %s from %s to %s\n", username, old, sender);
                 }
                 else if (expired)

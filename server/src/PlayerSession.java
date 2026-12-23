@@ -11,6 +11,11 @@ public class PlayerSession
     public volatile ClientEndpoint endpoint;
     public volatile long lastSeen;
 
+    // another endpoint at the same address asking for this name while this one still talks (guarded by the registry
+    // lock): since when, and when last; 0 for none
+    long rivalSince;
+    long rivalSeen;
+
     public volatile List<String> update1AFields = Collections.emptyList();
     public volatile List<String> update1BFields = Collections.emptyList();
     public volatile List<String> update2AFields = Collections.emptyList();

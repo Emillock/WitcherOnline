@@ -20,6 +20,7 @@
 
 #define ASIO_STANDALONE
 #include <asio.hpp>
+#include <mstcpip.h>
 
 namespace fs = std::filesystem;
 
@@ -80,6 +81,19 @@ struct RemotePlayerChunks
 
 static std::mutex remoteMu;
 static std::unordered_map<int, RemotePlayerChunks> remotePlayers;
+
+// The record kept for a player id. After a server restart an id can belong to someone else, whose packet numbers
+// and repeats must not be held against the last owner's. Call with remoteMu held.
+static RemotePlayerChunks &RemoteRecord(int playerId, const std::string &playerUsername)
+{
+	RemotePlayerChunks &rp = remotePlayers[playerId];
+	if (rp.username != playerUsername)
+	{
+		rp = RemotePlayerChunks();
+		rp.username = playerUsername;
+	}
+	return rp;
+}
 
 static fs::path getExecutablePath()
 {
@@ -751,6 +765,13 @@ static void HandleServerPacket(const std::string &msg)
 
 	if (parts[0] == "ERROR")
 	{
+		if (parts.size() >= 2 && parts[1] == "ID_TAKEN")
+		{
+			// the server restarted and gave this id away: go on without one, and it hands out a new one
+			g_localPlayerId.store(0);
+			return;
+		}
+
 		if (parts.size() >= 2 && parts[1] == "USERNAME_TAKEN")
 			wo_native::PushControl(wo_native::InboundOpcode::UsernameTaken);
 		else if (parts.size() >= 2 && parts[1] == "BANNED")
@@ -805,9 +826,7 @@ static void HandleServerPacket(const std::string &msg)
 
 		{
 			std::lock_guard<std::mutex> lock(remoteMu);
-			auto &rp = remotePlayers[playerId];
-			rp.username = playerUsername;
-			auto &last = rp.lastCoop[fields[0]];
+			auto &last = RemoteRecord(playerId, playerUsername).lastCoop[fields[0]];
 			if (fields == last)
 				return;
 			last = fields;
@@ -859,8 +878,7 @@ static void HandleServerPacket(const std::string &msg)
 		bool changed = false;
 		{
 			std::lock_guard<std::mutex> lock(remoteMu);
-			auto &rp = remotePlayers[playerId];
-			rp.username = playerUsername;
+			auto &rp = RemoteRecord(playerId, playerUsername);
 			std::vector<std::string> &last = (opcode == "UPDATE3") ? rp.lastUpdate3 : rp.lastUpdate4;
 			if (fields != last)
 			{
@@ -889,8 +907,7 @@ static void HandleServerPacket(const std::string &msg)
 
 	{
 		std::lock_guard<std::mutex> lock(remoteMu);
-		auto &rp = remotePlayers[playerId];
-		rp.username = playerUsername;
+		auto &rp = RemoteRecord(playerId, playerUsername);
 
 		if (opcode == "UPDATE1A" && packetSequence > rp.lastPushed1Sequence)
 		{
@@ -979,6 +996,16 @@ static void SenderThread()
 	}
 }
 
+// While the server is down Windows answers every packet sent with "port unreachable", and fails one receive for each:
+// thousands of them outlive the outage. Not reported, the receive simply waits for the server.
+static void IgnoreUnreachableServer()
+{
+	BOOL report = FALSE;
+	DWORD bytes = 0;
+	if (WSAIoctl(theSocket.native_handle(), SIO_UDP_CONNRESET, &report, sizeof(report), nullptr, 0, &bytes, nullptr, nullptr) != 0)
+		wo_native::DebugLog("SIO_UDP_CONNRESET failed: " + std::to_string(WSAGetLastError()));
+}
+
 static void ReceiverThread()
 {
 	// a whole UDP datagram: a busy fight's co-op snapshot passes 8 KB
@@ -989,7 +1016,12 @@ static void ReceiverThread()
 		try
 		{
 			asio::ip::udp::endpoint senderEndpoint;
-			std::size_t len = theSocket.receive_from(asio::buffer(data), senderEndpoint);
+			std::error_code error;
+			std::size_t len = theSocket.receive_from(asio::buffer(data), senderEndpoint, 0, error);
+			if (error == asio::error::connection_reset || error == asio::error::connection_refused)
+				continue;   // one sent packet's bad news: the next receive may already have a good one
+			if (error)
+				throw std::system_error(error);
 			std::string msg(data.data(), len);
 			HandleServerPacket(msg);
 		}
@@ -1014,6 +1046,7 @@ static void connectServer()
 		g_run.store(true);
 		theSocket.open(asio::ip::udp::v4());
 		theSocket.bind(asio::ip::udp::endpoint(asio::ip::udp::v4(), 0));
+		IgnoreUnreachableServer();
 		serverEndpoint = *resolver.resolve(asio::ip::udp::v4(), ip, port).begin();
 		theSocket.connect(serverEndpoint);
 		wo_native::SetConnected(true);

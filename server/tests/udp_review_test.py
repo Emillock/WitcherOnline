@@ -56,6 +56,44 @@ def round_trip(clients, token, ids, requested=None, payload="x"):
     check(len(set(ids.values())) == len(ids), f"duplicate player IDs: {ids}")
 
 
+def answers(sock, seconds, opcode, name, token, until=None):
+    """Sends a state every 0.1 s for `seconds`; returns what came back as (opcode, sender, token) triples."""
+    got = []
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        sock.send(f"{opcode}\t{name}\ten\t{token}".encode())
+        ready, _, _ = select.select([sock], [], [], 0.1)
+        while ready:
+            fields = sock.recv(65536).decode().split("\t")
+            got.append(tuple((fields[0], *(fields[2:3] or fields[1:2]), fields[-1])))
+            ready, _, _ = select.select([sock], [], [], 0)
+        if until and until(got):
+            break
+    return got
+
+
+def same_name(stack, port):
+    """Everyone behind a relay has its address, so only a port that fell silent may be taken for one that moved."""
+    first, second = connect(stack, port), connect(stack, port)
+    answers(first, 0.5, "COOP", "Twin", "first")
+    refused = []
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and not refused:
+        heard = answers(first, 0.2, "COOP", "Twin", "first")
+        check(("COOP", "Twin", "second") not in heard, "two players with one name were merged")
+        refused = [a for a in answers(second, 0.2, "COOP", "Twin", "second") if a[0] == "ERROR"]
+    check(refused and refused[0][2] == "USERNAME_TAKEN", "the second Twin was not told its name is taken")
+    print("PASS: a second player with a name in use is told so, and the first one plays on", flush=True)
+
+    # the first one's port changes (a router does this): it is the same player once the old port is silent
+    moved = connect(stack, port)
+    started = time.monotonic()
+    got = answers(moved, 6, "COOP", "Twin", "moved", lambda g: ("COOP", "Twin", "moved") in g)
+    check(("COOP", "Twin", "moved") in got, "a player whose port changed was not let back in")
+    check(not [a for a in got if a[0] == "ERROR"], "a player whose port changed was refused")
+    print(f"PASS: a changed port was taken over after {time.monotonic() - started:.1f} s", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("classes", type=Path, help="directory with the compiled Java classes")
@@ -106,6 +144,7 @@ def main():
             check("Restored reserved username Guest1" in log.read_text(errors="replace"),
                   "rejoin did not restore the reserved username")
             print("PASS: new UDP endpoint, original player ID, all three players active", flush=True)
+            same_name(stack, port)
         finally:
             if server.poll() is None:
                 try:
