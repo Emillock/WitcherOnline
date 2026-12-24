@@ -1100,6 +1100,40 @@ function OnBlockingSceneEnded( output : CStorySceneOutput )
     wrappedMethod(output);
 }
 
+// The parts of a scene that are a film: camera cuts with nothing to answer. A conversation is a scene as well, and the
+// engine's IsCurrentlyPlayingNonGameplayScene says yes to both.
+@wrapMethod(CStoryScenePlayerStateBlocking)
+function OnCutsceneStarted()
+{
+    theGame.r_getMultiplayerClient().getCoopEnemies().OnCinematic(true);
+
+    wrappedMethod();
+}
+
+@wrapMethod(CStoryScenePlayerStateCutscene)
+function OnCutsceneEnded()
+{
+    theGame.r_getMultiplayerClient().getCoopEnemies().OnCinematic(false);
+
+    wrappedMethod();
+}
+
+@wrapMethod(CStoryScenePlayer)
+function OnMovieStarted()
+{
+    theGame.r_getMultiplayerClient().getCoopEnemies().OnCinematic(true);
+
+    wrappedMethod();
+}
+
+@wrapMethod(CStoryScenePlayer)
+function OnMovieEnded()
+{
+    theGame.r_getMultiplayerClient().getCoopEnemies().OnCinematic(false);
+
+    wrappedMethod();
+}
+
 @wrapMethod(CR4HudModuleDialog)
 function OnDialogSkipped(value : int)
 {

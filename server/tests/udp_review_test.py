@@ -1,6 +1,7 @@
 """Game-free integration test of the compiled Witcher Online UDP server."""
 import argparse
 import contextlib
+import os
 import select
 import shutil
 import socket
@@ -94,6 +95,44 @@ def same_name(stack, port):
     print(f"PASS: a changed port was taken over after {time.monotonic() - started:.1f} s", flush=True)
 
 
+def largest_id(stack, port):
+    """A client may ask for any id. After the largest one a newcomer still gets theirs at once."""
+    odd, newcomer = connect(stack, port), connect(stack, port)
+    odd.send(b"COOP\t2147483647\tOdd\ten\todd")
+    time.sleep(0.2)
+    started = time.monotonic()
+    got = answers(newcomer, 10, "COOP", "Newcomer", "new", lambda g: ("COOP", "Newcomer", "new") in g)
+    took = time.monotonic() - started
+    check(("COOP", "Newcomer", "new") in got and took < 1, f"a newcomer waited {took:.1f} s after a packet with the largest id")
+    print(f"PASS: a newcomer after the largest id was let in in {took:.2f} s", flush=True)
+
+
+def console(server, log):
+    """A command given twice must not end the console: `list` still answers after it."""
+    def say(line):
+        server.stdin.write(line + b"\n")
+        server.stdin.flush()
+    for _ in range(2):
+        say(b"whitelist 192.0.2.1")
+    time.sleep(0.3)
+    before = log.read_text(errors="replace").count("---- Connected players")
+    say(b"list")
+    deadline = time.monotonic() + 3
+    while log.read_text(errors="replace").count("---- Connected players") == before:
+        check(time.monotonic() < deadline, "the console is dead after whitelisting an address twice")
+        time.sleep(0.05)
+    check("'192.0.2.1' is already in whitelist" in log.read_text(errors="replace"), "no answer to the second whitelist")
+    print("PASS: the console answers after the same address is whitelisted twice", flush=True)
+
+
+def stop_tree(server):
+    """`java` can be a launcher with the real one as its child, which kill() would leave running."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(server.pid)], capture_output=True)
+    else:
+        server.kill()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("classes", type=Path, help="directory with the compiled Java classes")
@@ -145,6 +184,8 @@ def main():
                   "rejoin did not restore the reserved username")
             print("PASS: new UDP endpoint, original player ID, all three players active", flush=True)
             same_name(stack, port)
+            largest_id(stack, port)
+            console(server, log)
         finally:
             if server.poll() is None:
                 try:
@@ -152,7 +193,7 @@ def main():
                     server.stdin.flush()
                     server.wait(timeout=5)
                 except (OSError, subprocess.TimeoutExpired):
-                    server.kill()
+                    stop_tree(server)
                     server.wait(timeout=5)
             server.stdin.close()
             print(log.read_text(errors="replace"))

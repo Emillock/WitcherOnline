@@ -61,6 +61,8 @@ struct RemotePlayerChunks
 	std::vector<std::string> lastUpdate1;
 	std::vector<std::string> lastUpdate2;
 	std::vector<std::string> lastUpdate3;
+	ULONGLONG update3HandedAt = 0;
+	ULONGLONG update4HandedAt = 0;
 	std::vector<std::string> lastUpdate4;
 
 	int update1ASequence = 0;
@@ -880,9 +882,14 @@ static void HandleServerPacket(const std::string &msg)
 			std::lock_guard<std::mutex> lock(remoteMu);
 			auto &rp = RemoteRecord(playerId, playerUsername);
 			std::vector<std::string> &last = (opcode == "UPDATE3") ? rp.lastUpdate3 : rp.lastUpdate4;
-			if (fields != last)
+			ULONGLONG &handedAt = (opcode == "UPDATE3") ? rp.update3HandedAt : rp.update4HandedAt;
+			const ULONGLONG now = GetTickCount64();
+			// an unchanged one goes to the scripts again now and then: they make a player's record anew after a load
+			// or a change of region, and it would otherwise stay empty until something in it changed
+			if (fields != last || now - handedAt >= 2000)
 			{
 				last = fields;
+				handedAt = now;
 				changed = true;
 			}
 		}

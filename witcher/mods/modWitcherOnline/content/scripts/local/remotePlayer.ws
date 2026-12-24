@@ -76,7 +76,10 @@ statemachine class r_RemotePlayer
     public var parkedYaw : float;
     public var parkedAt : float;
     public var inScene : bool;         // its game is in a cutscene or dialogue (coopEnemies SetScenePresence)
-    public var inCutscene : bool;      // ...and it is the kind nobody can act in, not a conversation
+    public var inCutscene : bool;      // ...and it is the kind nobody can act in, a conversation included
+    public var inCinematic : bool;     // ...and it is a film right now, not a conversation
+    public var cinematicAt : float;    // since when
+    public var cinematicTold : bool;   // said once per scene, however often it goes back and forth
     public var putBacks : int;         // times its character here was put back where its game says it stands
     public var toldFollows : int;      // ...of which this many followed its own game putting it somewhere else
     private var offPlaceSince : float; // since when it has been away from there (0: it is where it belongs)
@@ -252,7 +255,8 @@ statemachine class r_RemotePlayer
     public var outgoingTradeFlag : int;
     default outgoingTradeFlag = -1;
 
-    public var tradeHandshake : bool;
+    public var outgoingTradeOffer : int;    // the number of the offer that flag is about
+    public var tradeOfferShown : int;       // the last of its offers this player was asked about
 
     // gwent
     public var outgoingGwentTo : string;

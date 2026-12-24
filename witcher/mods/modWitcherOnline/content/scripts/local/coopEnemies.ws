@@ -528,6 +528,7 @@ class r_CoopEnemies
     private var followPath : string;
     private var followKind : int;                // 1 a scene with gameplay, 2 a cutscene
     private var followSeq : int;
+    private var followEpoch : int;               // the run of the leader's game those numbers belong to
     private var followDone : int;                // the leader scene counter already dealt with
     private var followInputs : array<string>;
     private var followTry : int;
@@ -752,6 +753,7 @@ class r_CoopEnemies
     private var peopleHeardAt : float;        // when the last list came; the figures go when they stop
     private var drops : array<r_CoopDrop>;      // the leader: deaths whose loot is not out yet
     private var dropsHere : array<r_CoopDropHere>;  // a member: loot lists waiting for their copy's body
+    private var fallen : array<r_CoopBody>;         // a member: copies that died, for the loot that is still to come
     public var dropsSent : int;
     public var dropItemsSent : int;
     public var dropsHeard : int;
@@ -1022,6 +1024,7 @@ class r_CoopEnemies
                 factShareVals.Clear();
                 leaderTrackedQuest = '';   // the leader's focus applies again, whatever was tracked meanwhile
                 leaderHighlighted = '';
+                fallen.Clear();   // its monsters are numbered from 1 too
                 lastSnapshotSeq = 0;
                 hurtAck = 0;
                 delayedHurts.Clear();
@@ -1047,6 +1050,7 @@ class r_CoopEnemies
             GiveDrops(now);
             CheckMissingPeople();
             FollowLeaderScene(now);
+            OfferToWaitForLeader(now);
             if(mirrors.Size() > 0 && now - peopleHeardAt > 8.0)
             {
                 SendEveryoneAway();   // the leader went quiet: nobody is left standing for it
@@ -1740,6 +1744,7 @@ class r_CoopEnemies
         behindTold.Clear();
         drops.Clear();
         dropsHere.Clear();
+        fallen.Clear();
         dropsSent = 0;
         dropItemsSent = 0;
         dropsHeard = 0;
@@ -3592,6 +3597,8 @@ class r_CoopEnemies
         LogSync("DM", e.netId, 0, NameToString(w));
     }
 
+    public var lateBodyForTest : float;   // seconds a body takes to settle, for a slope the tests do not have
+
     private function WatchDrop(e : r_CoopHostEnemy, now : float)
     {
         var d : r_CoopDrop;
@@ -3610,8 +3617,8 @@ class r_CoopEnemies
 
     // The body in this world is lootable; the copy in a member's is not, because dropping loot is the work of the
     // death behaviour tree and a copy has no AI of its own. So the items are read off this world's body and sent,
-    // and the member fills its copy's. The engine takes a moment over it, so each death is given four seconds
-    // before it is called empty-handed.
+    // and the member fills its copy's. The engine takes a moment over it (longer for a body that rolls down a slope),
+    // so each death is given twelve seconds before it is called empty-handed.
     // "lt epoch netId count {item quantity}"
     // "dm epoch tick count {netId wound}": what the leader's monsters came apart with. Sent for 30 ticks after
     // a wound appears, so a member that missed a packet still hears it; nothing goes out while there are none.
@@ -3670,11 +3677,19 @@ class r_CoopEnemies
             return;   // nothing new to hand back (and an unchanged line would go nowhere anyway)
         }
         pingEchoDue = false;
-        for(i = 0; i < pingUsers.Size() && i < 4; i += 1)
+        for(i = pingUsers.Size() - 1; i >= 0; i -= 1)
+        {
+            if(!SharesMyParty(pingUsers[i]))
+            {
+                pingUsers.Erase(i);   // gone: it needs no answer
+                pingStamps.Erase(i);
+            }
+        }
+        for(i = 0; i < pingUsers.Size(); i += 1)
         {
             line += " " + CoopEncode(pingUsers[i]) + " " + pingStamps[i];
         }
-        WO_Send("coop pr " + epoch + " " + Min(pingUsers.Size(), 4) + line);
+        WO_Send("coop pr " + epoch + " " + pingUsers.Size() + line);
     }
 
     private function OnPingEcho(sender : string, count : int)
@@ -3787,8 +3802,12 @@ class r_CoopEnemies
         for(i = drops.Size() - 1; i >= 0; i -= 1)
         {
             d = drops[i];
+            if(now - d.deadAt < lateBodyForTest)
+            {
+                continue;
+            }
             remains = RemainsOf(d);
-            if(!remains && now - d.deadAt < 4.0)
+            if(!remains && now - d.deadAt < 12.0)
             {
                 continue;   // the body is not done falling over
             }
@@ -4114,13 +4133,15 @@ class r_CoopEnemies
 
     // What the leader's monster dropped, put on the body of its copy here, so a member who killed it has
     // something to loot. Waits for the copy to be dead and for its body to still be here; given up on after
-    // fifteen seconds (the copy may have been let go of, or never arrived).
+    // fifteen seconds (the copy may have been let go of, or never arrived). The leader stops naming a dead monster after
+    // about 2 s, and its body can take longer to settle, so the copies that died are remembered here.
     private function GiveDrops(now : float)
     {
         var d : r_CoopDropHere;
-        var p : r_CoopPuppet;
+        var body : CNewNPC;
         var i : int;
 
+        RememberFallen(now);
         for(i = dropsHere.Size() - 1; i >= 0; i -= 1)
         {
             d = dropsHere[i];
@@ -4138,10 +4159,10 @@ class r_CoopEnemies
                 }
                 continue;
             }
-            p = PuppetByNetId(d.netId);
-            if(p && p.npc && !p.alive && !p.npc.IsAlive())
+            body = FallenByNetId(d.netId);
+            if(body)
             {
-                GiveDropTo(p, d);
+                GiveDropTo(body, d);
                 dropsHere.Erase(i);
                 continue;
             }
@@ -4152,7 +4173,46 @@ class r_CoopEnemies
         }
     }
 
-    private function GiveDropTo(p : r_CoopPuppet, d : r_CoopDropHere)
+    private function RememberFallen(now : float)
+    {
+        var b : r_CoopBody;
+        var i : int;
+
+        for(i = fallen.Size() - 1; i >= 0; i -= 1)
+        {
+            if(!fallen[i].npc || now - fallen[i].killedAt > 60.0)
+            {
+                fallen.Erase(i);
+            }
+        }
+        for(i = 0; i < puppets.Size(); i += 1)
+        {
+            if(puppets[i].npc && !puppets[i].alive && !puppets[i].npc.IsAlive() && !FallenByNetId(puppets[i].netId))
+            {
+                b = new r_CoopBody in this;
+                b.npc = puppets[i].npc;
+                b.netId = puppets[i].netId;
+                b.killedAt = now;
+                fallen.PushBack(b);
+            }
+        }
+    }
+
+    private function FallenByNetId(netId : int) : CNewNPC
+    {
+        var i : int;
+
+        for(i = 0; i < fallen.Size(); i += 1)
+        {
+            if(fallen[i].netId == netId)
+            {
+                return fallen[i].npc;
+            }
+        }
+        return NULL;
+    }
+
+    private function GiveDropTo(fallenNpc : CNewNPC, d : r_CoopDropHere)
     {
         var inv : CInventoryComponent;
         var remains : W3ActorRemains;
@@ -4170,7 +4230,7 @@ class r_CoopEnemies
         {
             return;   // its own body held nothing either
         }
-        inv = p.npc.GetInventory();
+        inv = fallenNpc.GetInventory();
         if(!inv)
         {
             return;
@@ -4185,7 +4245,7 @@ class r_CoopEnemies
         remains = (W3ActorRemains)body;
         if(remains)
         {
-            remains.LootDropped(p.npc);
+            remains.LootDropped(fallenNpc);
         }
         dropItemsGiven += given;
         lastDrop = IntToString(d.netId) + ":" + given;
@@ -4467,7 +4527,11 @@ class r_CoopEnemies
         }
         if(InCutsceneHere())
         {
-            scene = "2";   // one nobody can act in, as against an ordinary conversation
+            scene = "3";   // one nobody can act in...
+            if(cinematic)
+            {
+                scene = "2";   // ...and a film at that, as against a conversation
+            }
         }
         if(muteHz)
         {
@@ -4487,9 +4551,26 @@ class r_CoopEnemies
     }
 
     private var sentScene : string;
+    private var cinematic : bool;
+    public var cinematicsSeen : int;
 
-    // a scene this player cannot act in at all: worth asking the others to wait for, which a conversation with a
-    // vendor is not
+    // the scene playing here went into a cutscene or a movie, or came out of one (anno.ws)
+    public function OnCinematic(on : bool)
+    {
+        cinematic = on;
+        if(on)
+        {
+            cinematicsSeen += 1;
+        }
+        SendSceneNow();
+    }
+
+    public function InCinematicHere() : bool
+    {
+        return cinematic;
+    }
+
+    // a scene this player cannot act in at all: a cutscene, and most conversations too
     private function InCutsceneHere() : bool
     {
         if(thePlayer.IsInNonGameplayCutscene())
@@ -4651,21 +4732,43 @@ class r_CoopEnemies
             }
         }
         CheckVersion(sender, WO_Str(8));
-        SetScenePresence(p, WO_Str(10) != "" && WO_Str(10) != "0", WO_Str(10) == "2");
+        SetScenePresence(p, WO_Str(10) != "" && WO_Str(10) != "0", WO_Str(10) == "2" || WO_Str(10) == "3", WO_Str(10) == "2");
     }
 
     // A party member watching a cutscene cannot fight back, dodge or answer: the others are told, and the
     // leader's monsters leave their character alone until it is over.
-    private function SetScenePresence(p : r_RemotePlayer, nowInScene : bool, isCutscene : bool)
+    private function SetScenePresence(p : r_RemotePlayer, nowInScene : bool, isCutscene : bool, isCinematic : bool)
     {
-        if(nowInScene == p.inScene)
+        var changed : bool;
+
+        changed = nowInScene != p.inScene;
+        p.inScene = nowInScene;
+        p.inCutscene = isCutscene;
+        if(isCinematic && !p.inCinematic)
+        {
+            p.cinematicAt = WO_Now();
+        }
+        p.inCinematic = isCinematic;
+        if(changed)
+        {
+            p.sceneAt = WO_Now();
+            p.cinematicTold = false;
+        }
+        if(!SharesMyParty(p.username))
         {
             return;
         }
-        p.inScene = nowInScene;
-        p.inCutscene = isCutscene;
-        p.sceneAt = WO_Now();
-        if(!IsMyPartyMember(p.username))
+        // also when a conversation breaks into a cutscene halfway
+        if(isCinematic && !p.cinematicTold)
+        {
+            p.cinematicTold = true;
+            theGame.GetGuiManager().ShowNotification(p.username + " is watching a cutscene");
+            if(p.username != leaderName)
+            {
+                OfferToWait(p);
+            }
+        }
+        if(!changed)
         {
             return;
         }
@@ -4673,11 +4776,6 @@ class r_CoopEnemies
         if(nowInScene)
         {
             scenesHeard += 1;
-            if(isCutscene)
-            {
-                theGame.GetGuiManager().ShowNotification(p.username + " is watching a cutscene");
-                OfferToWait(p);
-            }
             if(wasHost)
             {
                 sceneTargetsTurned += 1;
@@ -4747,13 +4845,9 @@ class r_CoopEnemies
     {
         var guiManager : CR4GuiManager;
 
-        if(waitingFor != "" || waitAsked == p.username || !p.inCutscene)
+        if(waitingFor != "" || waitAsked == p.username || !p.inCinematic)
         {
             return;
-        }
-        if(followPath != "" && p.username == leaderName && FollowCutscenesOn())
-        {
-            return;   // this game is about to play that scene itself
         }
         if(VecDistance(p.pos, thePlayer.GetWorldPosition()) > 60)
         {
@@ -4770,6 +4864,23 @@ class r_CoopEnemies
         LogSync("CW", 0, 0, p.username);
         guiManager.ShowUserDialogAdv(W3CoopWaitMessageId(), "W3Coop", p.username
             + " is watching a cutscene. Wait for them?", false, UDB_YesNo);
+    }
+
+    // A member is asked about its leader's cutscene once it is clear that this game will not play it as well: following
+    // is off, or it did not work out.
+    private function OfferToWaitForLeader(now : float)
+    {
+        var p : r_RemotePlayer;
+
+        if(followPath != "" || currentScene != "" || waitingFor != "" || waitAsked == leaderName)
+        {
+            return;
+        }
+        p = mpghosts_getPlayer(leaderName);
+        if(p && p.inCinematic && now - p.cinematicAt > 2.5 && now - p.cinematicAt < 15.0)
+        {
+            OfferToWait(p);
+        }
     }
 
     // the answer to that question (CR4GuiManager.UserDialogCallback)
@@ -4800,7 +4911,7 @@ class r_CoopEnemies
             return;
         }
         p = mpghosts_getPlayer(waitingFor);
-        if(!p || !IsMyPartyMember(waitingFor) || !p.inScene || now > waitingUntil || !thePlayer.IsAlive())
+        if(!p || !SharesMyParty(waitingFor) || !p.inScene || now > waitingUntil || !thePlayer.IsAlive())
         {
             done = true;
         }
@@ -4808,7 +4919,7 @@ class r_CoopEnemies
         {
             done = true;   // their game has gone quiet; waiting longer would be waiting for nothing
         }
-        else if(thePlayer.IsInCombat() || thePlayer.GetHostileEnemiesCount() > 0)
+        else if(thePlayer.IsInCombat() || SomethingHostileLives())
         {
             done = true;   // something came for this player: fighting beats waiting
         }
@@ -4820,6 +4931,24 @@ class r_CoopEnemies
         waitingFor = "";
         waitingUntil = 0;
         thePlayer.BlockAllActions('W3CoopWait', false);
+    }
+
+    // The game's list of hostile enemies takes its time to forget: after a fight it holds the dead, and copies that were
+    // taken away, so its size alone ended a wait the moment it began.
+    private function SomethingHostileLives() : bool
+    {
+        var hostiles : array<CActor>;
+        var i : int;
+
+        hostiles = thePlayer.GetHostileEnemies();
+        for(i = 0; i < hostiles.Size(); i += 1)
+        {
+            if(hostiles[i] && hostiles[i].IsAlive() && VecDistance(hostiles[i].GetWorldPosition(), thePlayer.GetWorldPosition()) < 40.0)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public function SceneNow() : string
@@ -5401,6 +5530,7 @@ class r_CoopEnemies
             pendingHits.Clear();
             hurtAck = 0;
             leaderEpoch = snapshotEpoch;
+            fallen.Clear();
             lastSnapshotSeq = snapshotSeq;
             // Its fact sums start over with it, so what the last run put here counts as this game's own from
             // now on. Without this a leader that reloads an earlier save would pull a member back to it.
@@ -8348,7 +8478,7 @@ class r_CoopEnemies
         }
         // Nothing here is urgent - the change list carries what just happened - so it keeps out of the way of a
         // fight, where the line this would add is a page of journal against every monster's every move.
-        if(thePlayer.IsInCombat() || thePlayer.GetHostileEnemiesCount() > 0)
+        if(thePlayer.IsInCombat() || SomethingHostileLives())
         {
             snapAt = now;
             return;
@@ -8890,6 +9020,7 @@ class r_CoopEnemies
     public function OnSessionStart()
     {
         EnsureIds();
+        theGame.r_getMultiplayerClient().resumeTrades();
         rewardsUnsettled = true;
         factsReady = WO_FactsBaseline();
         nextFactsTry = WO_Now() + 2;
@@ -8910,9 +9041,8 @@ class r_CoopEnemies
         return factsReady;
     }
 
-    // How much of a fact's sum here was mirrored from the leader rather than earned in this game. Kept for
-    // 64 facts, which is more than a session's quest work touches; the oldest goes when it fills, and losing
-    // one only means its next overlap is not caught.
+    // How much of a fact's sum here was mirrored from the leader rather than earned in this game. Kept for the last
+    // 500 facts: one that is forgotten counts as this game's own, so it stays even when the leader's goes.
     private function LeaderFactShare(id : string) : int
     {
         var i : int;
@@ -8947,7 +9077,7 @@ class r_CoopEnemies
         }
         factShareIds.PushBack(id);
         factShareVals.PushBack(value);
-        if(factShareIds.Size() > 64)
+        if(factShareIds.Size() > 500)
         {
             factShareIds.Erase(0);
             factShareVals.Erase(0);
@@ -9041,6 +9171,7 @@ class r_CoopEnemies
 
     public function OnSceneStarted(scene : CStoryScene)
     {
+        cinematic = false;
         if(scene)
         {
             currentScene = scene.GetPath();
@@ -9055,6 +9186,7 @@ class r_CoopEnemies
     public function OnSceneEnded()
     {
         currentScene = "";
+        cinematic = false;
         sceneIsTest = false;
         sceneIdleSince = 0;
         SendSceneNow();
@@ -9096,6 +9228,13 @@ class r_CoopEnemies
             || StringToInt(WO_Str(1), 0) != leaderEpoch)
         {
             return;
+        }
+        if(followEpoch != leaderEpoch)
+        {
+            // another leader, or its game was started again: it counts its scenes from 1
+            followEpoch = leaderEpoch;
+            followSeq = 0;
+            followDone = 0;
         }
         seq = StringToInt(WO_Str(3), 0);
         path = CoopDecode(WO_Str(4));
@@ -9359,17 +9498,19 @@ class r_CoopEnemies
         {
             LogSync("SH", 0, 0, currentScene);
             currentScene = "";
+            cinematic = false;
             sceneIdleSince = 0;
             SendSceneNow();
             SendSceneLine();
         }
     }
 
-    // the bots have no quest scene to share; they name one
-    public function SetSceneForTest(path : string)
+    // the bots have no quest scene to share; they name one: a cutscene, or a conversation
+    public function SetSceneForTest(path : string, optional talk : bool)
     {
         currentScene = path;
         sceneIsTest = path != "";
+        cinematic = path != "" && !talk;
         sceneIdleSince = 0;
         if(path != "")
         {
@@ -9377,6 +9518,13 @@ class r_CoopEnemies
         }
         SendSceneNow();
         SendSceneLine();
+    }
+
+    // what a leader who closed the game and started it again looks like to a member: another run, scenes from 1
+    public function NewRunForTest()
+    {
+        epoch = RandRange(1000000000, 1);
+        sceneSeq = 0;
     }
 
     // The leader skipped a line or cutscene: members in the same scene skip with it.

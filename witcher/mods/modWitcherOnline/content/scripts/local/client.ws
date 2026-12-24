@@ -6,6 +6,7 @@ import function WO_Str(index : int) : string;
 import function WO_NameAt(index : int) : name;
 import function WO_ToName(text : string) : name;
 import function WO_ClockMs() : int;
+import function WO_TextMark(text : string) : int;
 import function WO_SceneInputs(path : string) : string;
 import function WO_Tick() : int;
 
@@ -58,6 +59,7 @@ struct wo_SSceneChoice
 	var disabled : bool;
 	var dialogAction : EDialogActionIcon;
 	var playGoChunk : string;
+	var mark : string;   // choiceMark of its text
 }
 
 statemachine class r_MultiplayerClient
@@ -144,16 +146,22 @@ statemachine class r_MultiplayerClient
     private var tradeInProgress : bool;
     private var tradeLastCompleted : float;
     default tradeLastCompleted = -999;
-    private var outgoingTradeTo : r_RemotePlayer;
+    private var outgoingTradeTo : string;       // the id of the other player
     private var outgoingTradeItem : name;
     private var outgoingTradePrice : int;
     private var outgoingTradeFlag : int;
     default outgoingTradeFlag = -1;
 
-    private var resetFlagPending : bool;
-    private var resetFlagAt : float;
-    default resetFlagPending = false;
-    default resetFlagAt = -999;
+    private var outgoingTradeName : string;
+    private var outgoingTradeOffer : int;       // the number of the offer the flag is about
+    private var tradeOffers : int;
+    // the offer this player was asked about, and whose id its answer still waits on
+    private var tradeAskedBy : r_RemotePlayer;
+    private var tradeAskedOffer : int;
+    private var tradeAskedItem : name;
+    private var tradeAskedPrice : int;
+    private var tradeAnswered : string;
+    private var tradeAnsweredAt : float;        // and when that player was last in sight
 
     private var joinMessage : bool;
 
@@ -862,6 +870,7 @@ statemachine class r_MultiplayerClient
         var now : float;
         var text : string;
 
+        followPartyHead();
         if(!inParty)
         {
             return;
@@ -926,7 +935,7 @@ statemachine class r_MultiplayerClient
         }
 
         if(hasActiveDialogChoices() && remotePlayer.menuName == "InCutscene" && remotePlayer.dialogChoices.Size() > 0 && isRemotePlayerCloseForDialogSync(remotePlayer)
-            && dialogChoicesMatch(dialogChoices, remotePlayer.dialogChoices) && !pendingSyncedDialogChoice && !(remotePlayer.lastDialogIndex >= 0 && remotePlayer.lastDialogCount > 0 && remotePlayer.lastDialogCount != remotePlayer.prevDialogCount))
+            && choicesAlike(remotePlayer.dialogChoices) && !pendingSyncedDialogChoice && !(remotePlayer.lastDialogIndex >= 0 && remotePlayer.lastDialogCount > 0 && remotePlayer.lastDialogCount != remotePlayer.prevDialogCount))
         {
             text = WO_Text(2111114102) + " " + joinedParty;
 
@@ -997,13 +1006,6 @@ statemachine class r_MultiplayerClient
             return false;
         }
 
-        index = remotePlayer.lastDialogIndex;
-
-        if(index < 0)
-        {
-            return false;
-        }
-
         if(remotePlayer.lastDialogCount <= 0)
         {
             return false;
@@ -1019,17 +1021,9 @@ statemachine class r_MultiplayerClient
             return false;
         }
 
-        if(index >= dialogChoices.Size())
-        {
-            return false;
-        }
+        index = pickedHere(remotePlayer);
 
-        if(index >= remotePlayer.dialogChoices.Size())
-        {
-            return false;
-        }
-
-        if(dialogChoices[index].disabled)
+        if(index < 0 || dialogChoices[index].disabled)
         {
             return false;
         }
@@ -1124,7 +1118,7 @@ statemachine class r_MultiplayerClient
             return;
         }
 
-        index = remotePlayer.lastDialogIndex;
+        index = pickedHere(remotePlayer);
 
         if(leaderDialogReadyText != "")
         {
@@ -1189,7 +1183,7 @@ statemachine class r_MultiplayerClient
         }
 
 
-        if(!hasActiveDialogChoices())
+        if(!hasActiveDialogChoices() || pickedHere(remotePlayer) < 0)
         {
             // a follower a few lines behind gets the leader's pick when it reaches the same choices (up to 20 s)
             if(remoteChoiceWaitCount != remotePlayer.lastDialogCount)
@@ -1203,14 +1197,6 @@ statemachine class r_MultiplayerClient
                 return;
             }
             dialogSyncTrace = "wait expired";
-
-            consumeRemoteDialogChoice(remotePlayer);
-            return;
-        }
-
-        if(!dialogChoicesMatch(dialogChoices, remotePlayer.dialogChoices))
-        {
-            dialogSyncTrace = "choices differ";
 
             consumeRemoteDialogChoice(remotePlayer);
             return;
@@ -1259,6 +1245,76 @@ statemachine class r_MultiplayerClient
         }
 
         return true;
+    }
+
+    // "EN:123456": the language this game shows its text in, and a number for the text
+    public function choiceMark(text : string) : string
+    {
+        var audio, shown : string;
+
+        theGame.GetGameLanguageName(audio, shown);
+        return shown + ":" + WO_TextMark(text);
+    }
+
+    // Whether another player's choices are the ones shown here: by their text where both games speak one language, else
+    // by their looks, which two different conversations can share.
+    private function choicesAlike(remoteChoices : array<wo_SSceneChoice>) : bool
+    {
+        var i : int;
+
+        if(!sameChoiceLanguage(remoteChoices))
+        {
+            return dialogChoicesMatch(dialogChoices, remoteChoices);
+        }
+        if(dialogChoices.Size() != remoteChoices.Size())
+        {
+            return false;
+        }
+        for(i = 0; i < dialogChoices.Size(); i += 1)
+        {
+            if(choiceMark(dialogChoices[i].description) != remoteChoices[i].mark)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private function sameChoiceLanguage(remoteChoices : array<wo_SSceneChoice>) : bool
+    {
+        return remoteChoices.Size() > 0 && StrBeforeFirst(remoteChoices[0].mark, ":") == StrBeforeFirst(choiceMark(""), ":");
+    }
+
+    // Which of the choices shown here is the one that player picked; -1 for none. In one and the same scene the two lists
+    // may differ (a line only one of them unlocked), so there the text alone decides.
+    private function pickedHere(remotePlayer : r_RemotePlayer) : int
+    {
+        var i, index : int;
+        var mark : string;
+
+        index = remotePlayer.lastDialogIndex;
+        if(index < 0 || index >= remotePlayer.dialogChoices.Size())
+        {
+            return -1;
+        }
+        if(choicesAlike(remotePlayer.dialogChoices))
+        {
+            return index;
+        }
+        if(!sameChoiceLanguage(remotePlayer.dialogChoices) || getCoopEnemies().SceneNow() == ""
+            || getCoopEnemies().SceneNow() != getCoopEnemies().LeaderSceneSeen())
+        {
+            return -1;
+        }
+        mark = remotePlayer.dialogChoices[index].mark;
+        for(i = 0; i < dialogChoices.Size(); i += 1)
+        {
+            if(choiceMark(dialogChoices[i].description) == mark)
+            {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private function sceneChoiceMatches(localChoice : SSceneChoice, remoteChoice : wo_SSceneChoice) : bool
@@ -1369,11 +1425,15 @@ statemachine class r_MultiplayerClient
             {
                 choice.dialogAction = stringToDialogAction(token);
             }
+            else if(fieldIndex == 4)
+            {
+                choice.mark = token;
+            }
 
             fieldIndex += 1;
         }
 
-        if(fieldIndex == 4)
+        if(fieldIndex == 5)
         {
             if(remaining != "" && remaining != "none")
             {
@@ -1507,6 +1567,64 @@ statemachine class r_MultiplayerClient
         theGame.GetGuiManager().ShowNotification(WO_Text(2111114204) + " " + finalTarget + WO_Text(2111114205));
 
         mpghosts_playSound('gui_global_panel_open');
+    }
+
+    // The player this one joined may have joined someone else since: go along, so that a party has one host. Players who
+    // joined each other in a ring are left with the one of the lowest id for a host.
+    private function followPartyHead()
+    {
+        var p : r_RemotePlayer;
+        var head, known, lowest : string;
+        var lowestId, i : int;
+
+        if(!inParty || getServerId() <= 0)
+        {
+            return;
+        }
+        head = joinedParty;
+        known = head;
+        lowest = username;
+        lowestId = getServerId();
+        for(i = 0; i < 8; i += 1)
+        {
+            p = getGlobalPlayerByUsername(head);
+            if(!p)
+            {
+                head = known;   // that one joined somebody who is not here
+                break;
+            }
+            known = head;
+            if(!p.inParty || p.joinedParty == "" || p.joinedParty == "none")
+            {
+                break;
+            }
+            if(p.serverPlayerId < lowestId)
+            {
+                lowestId = p.serverPlayerId;
+                lowest = head;
+            }
+            head = p.joinedParty;
+            if(head == username)
+            {
+                head = lowest;
+                break;
+            }
+        }
+        if(i == 8 || head == joinedParty)
+        {
+            return;   // (8: a ring of others, who settle it among themselves)
+        }
+        if(head == username)
+        {
+            inParty = false;
+            joinedParty = "";
+            return;
+        }
+        joinedParty = head;
+        joinedPartyAt = WO_Now();
+        partyTargetMissingSince = -1;
+        partyTargetWasMissing = false;
+        theGame.GetGuiManager().ShowNotification(WO_Text(2111114204) + " " + head + WO_Text(2111114205));
     }
 
     public function leaveParty()
@@ -1789,6 +1907,13 @@ statemachine class r_MultiplayerClient
         else
         {
             gameType = GG_Normal;
+        }
+
+        if(gwentOpponent.outgoingGwentBet > thePlayer.GetMoney())
+        {
+            GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114221));
+            declineGwentRequest(true);
+            return;
         }
 
         outgoingGwentRequest = E_Accept;
@@ -2375,7 +2500,7 @@ statemachine class r_MultiplayerClient
 
     public function getOutgoingTradeTo() : string
     {
-        return outgoingTradeTo.id;
+        return outgoingTradeTo;
     }
 
     public function getOutgoingTradeItem() : name
@@ -2393,115 +2518,174 @@ statemachine class r_MultiplayerClient
         return outgoingTradeFlag;
     }
 
+    // One offer at a time, numbered. The seller's packets hold its open offer (flag 0), then what came of it (-4 done,
+    // -5 nothing changed hands) until the buyer has seen that; the buyer's hold its answer to that number (-2 yes, -3 no)
+    // until the seller has. A yes puts the buyer's crowns aside, and only -4 turns them into the item.
     public function checkOutgoingTrades()
     {
         var i : int;
 
-        if(resetFlagPending && (WO_Now() >= resetFlagAt))
+        if(tradeAnswered != "")
         {
-            outgoingTradeFlag = -1;
-            resetFlagPending = false;
+            checkTradeAnswer();
+            return;
+        }
+        if(outgoingTradeFlag == 0 || outgoingTradeFlag == -4 || outgoingTradeFlag == -5)
+        {
+            checkOwnOffer();
         }
 
-        if(tradeInProgress || ((WO_Now() - tradeLastCompleted) < 3))
+        if(tradeInProgress || WO_Now() - tradeLastCompleted < 3 || thePlayer.IsInCombat() || theGame.IsDialogOrCutscenePlaying())
+        {
+            return;
+        }
+        if(outgoingTradeFlag == -4 || outgoingTradeFlag == -5)
         {
             return;
         }
 
-        if(thePlayer.IsInCombat() || theGame.IsDialogOrCutscenePlaying())
+        for(i = 0; i < players.Size(); i += 1)
         {
-            return;
-        }
-
-        for(i = 0; i < players.Size(); i+=1)
-        {
-            if(players[i].outgoingTradeTo == id)
-            {  
-                if(players[i].outgoingTradeFlag == 0 && !players[i].tradeHandshake)
-                {
-                    // incoming trade
-                    if(openIncomingTrade(players[i].outgoingTradeItem, players[i].outgoingTradePrice, players[i].username))
-                    {
-                        outgoingTradeTo = players[i];
-                        outgoingTradeFlag = -1; // -1 means do nothing, -2 accept, -3 decline
-                        players[i].tradeHandshake = true;
-                    }
-                    else
-                    {
-                        outgoingTradeTo = players[i];
-                        outgoingTradeFlag = -3; // -1 means do nothing, -2 accept, -3 decline
-                        players[i].tradeHandshake = true;
-                    }
-                    return;
-                }
-                else if(players[i].outgoingTradeFlag == -2)
-                {
-                    // reset our outgoing trade price
-                    thePlayer.GetInventory().RemoveItemByName(outgoingTradeItem, 1);
-                    thePlayer.AddMoney(outgoingTradePrice);
-                    mpghosts_playSound('gui_enchanting_runeword_add');
-                    GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114223));
-                    
-                    outgoingTradeFlag = -4;
-                    tradeLastCompleted = WO_Now();
-                    resetFlagPending = true;
-                    resetFlagAt = tradeLastCompleted + 3.0;
-                    return;
-                }
-                else if(players[i].outgoingTradeFlag == -3)
-                {
-                    // reset our outgoing trade price
-                    GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114224));
-                    mpghosts_playSound('gui_enchanting_runeword_remove');
-                    
-                    outgoingTradeFlag = -4;
-                    tradeLastCompleted = WO_Now();
-                    resetFlagPending = true;
-                    resetFlagAt = tradeLastCompleted + 3.0;
-                    return;
-                }
-                else if(players[i].outgoingTradeFlag == -4)
-                {
-                    outgoingTradeFlag = -1;
-                    players[i].tradeHandshake = false;
-                    return;
-                }
+            if(players[i].outgoingTradeTo == id && players[i].outgoingTradeFlag == 0 && players[i].outgoingTradeOffer != players[i].tradeOfferShown)
+            {
+                players[i].tradeOfferShown = players[i].outgoingTradeOffer;
+                tradeAskedBy = players[i];
+                tradeAskedOffer = players[i].outgoingTradeOffer;
+                tradeAskedItem = players[i].outgoingTradeItem;
+                tradeAskedPrice = players[i].outgoingTradePrice;
+                openIncomingTrade(tradeAskedItem, tradeAskedPrice, players[i].username);
+                return;
             }
         }
     }
 
-    public function acceptTrade()
+    // the seller: has the buyer answered, and once it was told what came of it, has it let go?
+    private function checkOwnOffer()
     {
-        var i : int;
+        var buyer : r_RemotePlayer;
+        var answers : bool;
 
-        if(!tradeInProgress)
-            return;
-
-        for(i = 0; i < players.Size(); i+=1)
+        buyer = getPlayerById(outgoingTradeTo);
+        if(!buyer)
         {
-            if(players[i].outgoingTradeTo == id)
+            // what came of it stays up for a buyer who is only out of sight, for longer than that one waits
+            if(outgoingTradeFlag != 0 && WO_Now() - tradeLastCompleted > 60)
             {
-                if(players[i].outgoingTradePrice > thePlayer.GetMoney())
-                {
-                    GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114225));
-                    outgoingTradeFlag = -3;
-                    mpghosts_playSound('gui_enchanting_runeword_remove');
-                    tradeInProgress = false;
-                    return;
-                }
-                
-                thePlayer.RemoveMoney(players[i].outgoingTradePrice);
-                thePlayer.GetInventory().AddAnItem(players[i].outgoingTradeItem, 1);
-                break;
+                outgoingTradeFlag = -1;
+            }
+            return;
+        }
+        answers = buyer.outgoingTradeTo == id && buyer.outgoingTradeOffer == outgoingTradeOffer
+            && (buyer.outgoingTradeFlag == -2 || buyer.outgoingTradeFlag == -3);
+        if(outgoingTradeFlag != 0)
+        {
+            if(!answers)
+            {
+                outgoingTradeFlag = -1;
+            }
+            return;
+        }
+        if(!answers)
+        {
+            return;
+        }
+        tradeLastCompleted = WO_Now();
+        if(buyer.outgoingTradeFlag == -3 || thePlayer.GetInventory().GetItemQuantityByName(outgoingTradeItem) < 1)
+        {
+            // a no, or the item was sold, used or dropped since it was offered
+            outgoingTradeFlag = -5;
+            GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114224));
+            mpghosts_playSound('gui_enchanting_runeword_remove');
+            return;
+        }
+        thePlayer.GetInventory().RemoveItemByName(outgoingTradeItem, 1);
+        thePlayer.AddMoney(outgoingTradePrice);
+        outgoingTradeFlag = -4;
+        FactsSet("wo_trade_sold", outgoingTradeOffer);
+        mpghosts_playSound('gui_enchanting_runeword_add');
+        GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114223));
+    }
+
+    // the buyer, once it has answered: what does the seller say came of it?
+    private function checkTradeAnswer()
+    {
+        var seller : r_RemotePlayer;
+        var stands : bool;
+
+        seller = getPlayerById(tradeAnswered);
+        if(!seller)
+        {
+            // out of sight, which a change of region does for a moment; the crowns come back if it stays away
+            if(WO_Now() - tradeAnsweredAt > 30)
+            {
+                endTradeAnswer(false);
+            }
+            return;
+        }
+        tradeAnsweredAt = WO_Now();
+        stands = seller.outgoingTradeTo == id && seller.outgoingTradeOffer == tradeAskedOffer;
+        if(stands && seller.outgoingTradeFlag == 0)
+        {
+            return;
+        }
+        endTradeAnswer(stands && seller.outgoingTradeFlag == -4);
+    }
+
+    private function endTradeAnswer(done : bool)
+    {
+        if(outgoingTradeFlag == -2)
+        {
+            if(done)
+            {
+                thePlayer.GetInventory().AddAnItem(tradeAskedItem, 1);
+                mpghosts_playSound('gui_enchanting_runeword_add');
+                GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114223));
+            }
+            else
+            {
+                thePlayer.AddMoney(tradeAskedPrice);
+                mpghosts_playSound('gui_enchanting_runeword_remove');
+                GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114224));
             }
         }
+        FactsRemove("wo_trade_aside");
+        tradeAnswered = "";
+        outgoingTradeFlag = -1;
+        tradeLastCompleted = WO_Now();
+    }
 
-        mpghosts_playSound('gui_enchanting_runeword_add');
-
-        GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114223));
-
-        outgoingTradeFlag = -2;
+    private function answerTrade(yes : bool)
+    {
         tradeInProgress = false;
+        if(!tradeAskedBy)
+        {
+            return;   // the seller left while the window was open
+        }
+        if(yes && tradeAskedPrice > thePlayer.GetMoney())
+        {
+            GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114225));
+            mpghosts_playSound('gui_enchanting_runeword_remove');
+            yes = false;
+        }
+        outgoingTradeTo = tradeAskedBy.id;
+        outgoingTradeOffer = tradeAskedOffer;
+        outgoingTradeFlag = -3;
+        if(yes)
+        {
+            thePlayer.RemoveMoney(tradeAskedPrice);
+            FactsSet("wo_trade_aside", tradeAskedPrice + 1);   // (free ones count too)
+            outgoingTradeFlag = -2;
+        }
+        tradeAnswered = tradeAskedBy.id;
+        tradeAnsweredAt = WO_Now();
+    }
+
+    public function acceptTrade()
+    {
+        if(tradeInProgress)
+        {
+            answerTrade(true);
+        }
     }
 
     public function declineTrade(playSound : bool)
@@ -2513,9 +2697,50 @@ statemachine class r_MultiplayerClient
         {
             mpghosts_playSound('gui_global_panel_close');
         }
+        answerTrade(false);
+    }
 
-        outgoingTradeFlag = -3;
+    // The player spawned: after a change of region a trade goes on where it was, after a loaded save it only does if
+    // that save has the trade in it. The facts say which: they are in the save, this object is not.
+    public function resumeTrades()
+    {
+        var aside : int;
+
         tradeInProgress = false;
+        if(outgoingTradeFlag == 0 || ((outgoingTradeFlag == -4 || outgoingTradeFlag == -5) && FactsQuerySum("wo_trade_sold") != outgoingTradeOffer))
+        {
+            outgoingTradeFlag = -1;
+        }
+        aside = FactsQuerySum("wo_trade_aside");
+        if(tradeAnswered != "" && outgoingTradeFlag == -2 && aside == tradeAskedPrice + 1)
+        {
+            return;
+        }
+        if(tradeAnswered != "")
+        {
+            tradeAnswered = "";
+            outgoingTradeFlag = -1;
+        }
+        if(aside > 0)
+        {
+            thePlayer.AddMoney(aside - 1);
+            FactsRemove("wo_trade_aside");
+        }
+    }
+
+    private function nextTradeOffer()
+    {
+        if(tradeOffers == 0)
+        {
+            tradeOffers = RandRange(1000000, 1);   // not from 1: another player may remember this game's last run
+        }
+        tradeOffers += 1;
+        outgoingTradeOffer = tradeOffers;
+    }
+
+    public function getOutgoingTradeOffer() : int
+    {
+        return outgoingTradeOffer;
     }
 
     public function openIncomingTrade(itemName : name, price : int, user : string) : bool
@@ -2876,7 +3101,17 @@ statemachine class r_MultiplayerClient
         if(!player)
             return;
 
-        outgoingTradeTo = player;
+        if(tradeAnswered != "" || outgoingTradeFlag == -4 || outgoingTradeFlag == -5)
+        {
+            // the last trade is still being settled, which takes a moment
+            theGame.GetGuiManager().ShowNotification("Your last trade is not finished yet.");
+            return;
+        }
+
+        outgoingTradeFlag = -1;   // an offer still open is taken back, not passed on to this player
+        nextTradeOffer();
+        outgoingTradeTo = player.id;
+        outgoingTradeName = player.username;
 
         m_popupData = new W3ItemSelectionPopupData in theGame.GetGuiManager();
         m_popupData.targetInventory = thePlayer.GetInventory();
@@ -2900,9 +3135,13 @@ statemachine class r_MultiplayerClient
 
     public function setTradeAmount(amount : int)
     {
+        if(tradeAnswered != "")
+        {
+            return;
+        }
         outgoingTradePrice = amount;
         outgoingTradeFlag = 0;
-        GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114228) + " " + outgoingTradeTo.username);
+        GetWitcherPlayer().DisplayHudMessage(WO_Text(2111114228) + " " + outgoingTradeName);
         mpghosts_playSound('gui_global_highlight');
     }
 
@@ -5065,11 +5304,6 @@ statemachine class r_MultiplayerClient
             ridingPlayer = NULL;
         }
 
-        if(outgoingTradeTo == p)
-        {
-            outgoingTradeTo = NULL;
-        }
-
         if(gwentOpponent == p)
         {
             gwentOpponent = NULL;
@@ -5130,11 +5364,6 @@ statemachine class r_MultiplayerClient
                 if(ridingPlayer == p)
                 {
                     ridingPlayer = NULL;
-                }
-
-                if(outgoingTradeTo == p)
-                {
-                    outgoingTradeTo = NULL;
                 }
 
                 if(gwentOpponent == p)
@@ -5199,7 +5428,6 @@ statemachine class r_MultiplayerClient
         playersByServerId = (new MP_SU_HashMap in this).init();
 
         ridingPlayer = NULL;
-        outgoingTradeTo = NULL;
         gwentOpponent = NULL;
     }
 
@@ -5841,6 +6069,12 @@ statemachine class r_MultiplayerClient
             WO_Bool(69), WO_NameAt(70), WO_NameAt(71), WO_Float(72),
             WO_Bool(73), WO_Str(74) != "", (ESignType)WO_Int(74), WO_Float(75), WO_Float(76), WO_Int(77), WO_Int(78), WO_Int(79)
         );
+
+        p = client.getPlayerByServerId(serverPlayerId);
+        if(p)
+        {
+            p.outgoingTradeOffer = WO_Int(80);
+        }
     }
     function WO_ApplyUpdate2()
     {
@@ -6461,6 +6695,10 @@ statemachine class r_MultiplayerClient
         list += theGame.r_getMultiplayerClient().getQuenImpulseSeq();
         list += " ";
 
+        // 80: the number of the trade offer fields 64-67 are about
+        list += theGame.r_getMultiplayerClient().getOutgoingTradeOffer();
+        list += " ";
+
         if(getCoopEnemies().muteMove)
         {
             return;   // tests: this game says nothing, as a paused one does
@@ -6806,6 +7044,9 @@ statemachine class r_MultiplayerClient
                 list += "%";
 
                 list += theGame.r_getMultiplayerClient().dialogActionToInt(dialogChoices[i].dialogAction);
+                list += "%";
+
+                list += theGame.r_getMultiplayerClient().choiceMark(dialogChoices[i].description);
                 list += "%";
 
                 if(dialogChoices[i].playGoChunk != '')

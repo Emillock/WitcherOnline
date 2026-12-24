@@ -1021,7 +1021,14 @@ public class WitcherServer
             String line;
             while (running.get() && (line = reader.readLine()) != null)
             {
-                handleConsoleCommand(socket, line.trim());
+                try
+                {
+                    handleConsoleCommand(socket, line.trim());
+                }
+                catch (RuntimeException e)
+                {
+                    e.printStackTrace();   // one command that failed must not take the console with it
+                }
             }
         }
         catch (IOException e)
@@ -1239,7 +1246,7 @@ public class WitcherServer
             }
             else
             {
-                dbg("IP '%s' is already in whitelist.\n\n");
+                dbg("IP '%s' is already in whitelist.\n\n", ip);
             }
             return;
         }
@@ -2007,6 +2014,12 @@ public class WitcherServer
         do
         {
             candidate = nextPlayerId.getAndIncrement();
+
+            if (candidate <= 0)
+            {
+                // past the largest id (a client may ask for any): start over instead of counting up to 1 again
+                nextPlayerId.set(1);
+            }
         }
         while (candidate <= 0 || findPlayerById(candidate) != null);
 

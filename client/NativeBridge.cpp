@@ -451,25 +451,24 @@ namespace wo_native
 	static std::unordered_map<std::string, int> g_factsBaseline;
 	static bool g_factsBaselineValid = false;
 	static size_t g_factsPage = 0;
-	// facts listed as changed since the baseline: one that goes back to its old sum is still listed, or a member
-	// that took the change would keep it
+	// facts listed as changed: one that goes back to its old sum is still listed, or a member that took the change
+	// would keep it. Kept over a loaded save for the same reason: that is one way a fact goes back.
 	static std::set<std::string> g_factsListed;
 
 	// session start (a save loaded): changes are counted from here
 	static void WO_FactsBaseline(void *, void *frame, void *result)
 	{
 		g_factsBaseline.clear();
-		g_factsListed.clear();
 		g_factsBaselineValid = ReadAllFacts(g_factsBaseline);
 		g_factsPage = 0;
 		DebugLog("facts: baseline " + std::string(g_factsBaselineValid ? "of " + std::to_string(g_factsBaseline.size()) + " facts" : "failed (" + g_factsError + ")"));
 		WNB_ReturnBool(frame, result, g_factsBaselineValid);
 	}
 
-	// the mod's own marks in the save (coopEnemies.ws, SettleRewards) are nobody else's business
+	// the mod's own marks in the save (coopEnemies.ws SettleRewards, client.ws resumeTrades) are nobody else's business
 	static bool IsOwnMark(const std::string &id)
 	{
-		return id.rfind("wo_reward_", 0) == 0;
+		return id.rfind("wo_reward_", 0) == 0 || id.rfind("wo_trade_", 0) == 0;
 	}
 
 	// "page pages count {id sum}" for facts whose sum changed since the baseline, one page per call in turn
@@ -810,6 +809,29 @@ namespace wo_native
 		ReturnName(frame, result, size > 0 ? NarrowPayload(text) : std::string());
 	}
 
+	// a number for a text (FNV-1a over its UTF-8), so that two games can compare a dialogue line without sending it
+	static void WO_TextMark(void *, void *frame, void *result)
+	{
+		WNB_String text{};
+		const int size = WNB_ReadStringParameter(frame, &text);
+		std::string line;
+		if (size > 0 && text.data && !g_utf8Strings)
+		{
+			// NarrowPayload turns every letter past Latin-1 into the same '?'
+			const int wide = static_cast<int>(LogicalLength(text));
+			line.resize(static_cast<size_t>(wide) * 3);
+			line.resize(WideCharToMultiByte(CP_UTF8, 0, text.data, wide, line.data(), static_cast<int>(line.size()), nullptr, nullptr));
+		}
+		else if (size > 0)
+		{
+			line = NarrowPayload(text);
+		}
+		uint32_t mark = 2166136261u;
+		for (const char c : line)
+			mark = (mark ^ static_cast<uint8_t>(c)) * 16777619u;
+		WNB_ReturnInt(frame, result, static_cast<int>(mark & 0x7fffffff));
+	}
+
 	bool RegisterNatives()
 	{
 		if (g_registrationAttempted.exchange(true))
@@ -834,7 +856,7 @@ namespace wo_native
 		const NativeRegistration registrations[] = {
 		    {"WO_Send", &WO_Send}, {"WO_Poll", &WO_Poll}, {"WO_Tick", &WO_Tick}, {"WO_Str", &WO_Str}, {"WO_NameAt", &WO_NameAt}, {"WO_ToName", &WO_ToName}, {"WO_ClockMs", &WO_ClockMs},
 		    {"WO_FactsBaseline", &WO_FactsBaseline}, {"WO_FactsPage", &WO_FactsPage},
-		    {"WO_SceneInputs", &WO_SceneInputs},
+		    {"WO_SceneInputs", &WO_SceneInputs}, {"WO_TextMark", &WO_TextMark},
 		};
 
 		int registeredCount = 0;
